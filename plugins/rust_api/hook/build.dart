@@ -49,7 +49,9 @@ Map<String, String> _bindgenEnvironment(BuildInput input) {
 
 // rquickjs runs bindgen on iOS too. clang-sys finds Xcode's libclang on its
 // own, but bindgen parses QuickJS's headers against the host macOS SDK unless
-// it is pointed at the iOS one.
+// it is pointed at the iOS one. Without a deployment target the cc crate builds
+// QuickJS for the SDK's own iOS version while rustc links the library for iOS
+// 10, and the link fails (___chkstk_darwin and friends).
 Map<String, String> _iosBindgenEnvironment(BuildInput input) {
   final simulator = input.config.code.iOS.targetSdk == IOSSdk.iPhoneSimulator;
   final sdk = simulator ? 'iphonesimulator' : 'iphoneos';
@@ -59,7 +61,11 @@ Map<String, String> _iosBindgenEnvironment(BuildInput input) {
   }
   final sysroot = (result.stdout as String).trim();
   final triple = simulator ? 'aarch64_apple_ios_sim' : 'aarch64_apple_ios';
-  return {'BINDGEN_EXTRA_CLANG_ARGS_$triple': '-isysroot $sysroot'};
+  final targetVersion = input.config.code.iOS.targetVersion;
+  return {
+    'BINDGEN_EXTRA_CLANG_ARGS_$triple': '-isysroot $sysroot',
+    'IPHONEOS_DEPLOYMENT_TARGET': '${targetVersion < 13 ? 13 : targetVersion}.0',
+  };
 }
 
 bool _isLibclang(FileSystemEntity entity) {
