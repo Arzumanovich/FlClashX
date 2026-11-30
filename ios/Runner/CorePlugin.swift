@@ -140,8 +140,37 @@ final class CorePlugin: NSObject {
 
     // MARK: Tunnel lifecycle
 
+    private var packetTunnelBundle: Bundle? {
+        guard let directory = Bundle.main.builtInPlugInsURL,
+              let urls = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        else { return nil }
+        return urls.filter { $0.pathExtension == "appex" }.compactMap { Bundle(url: $0) }.first {
+            let extensionInfo = $0.object(forInfoDictionaryKey: "NSExtension") as? [String: Any]
+            return extensionInfo?["NSExtensionPointIdentifier"] as? String == "com.apple.networkextension.packet-tunnel"
+        }
+    }
+
     private var providerBundleIdentifier: String {
-        (Bundle.main.bundleIdentifier ?? Self.packageName) + ".PacketTunnel"
+        packetTunnelBundle?.bundleIdentifier ?? ((Bundle.main.bundleIdentifier ?? Self.packageName) + ".PacketTunnel")
+    }
+
+    private func showStartFailure(_ message: String) {
+        NSLog("FlClashX: %@", message)
+        DispatchQueue.main.async {
+            let root = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                .flatMap { $0.windows }.first { $0.isKeyWindow }?.rootViewController
+            guard var controller = root else { return }
+            while let presented = controller.presentedViewController { controller = presented }
+            let alert = UIAlertController(title: "VPN diagnostics", message: message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "OK", style: .default))
+            controller.present(alert, animated: true)
+        }
+    }
+
+    private func describeError(_ error: Error?) -> String {
+        guard let error else { return "No system error returned" }
+        let nsError = error as NSError
+        return "\(nsError.domain) (\(nsError.code)): \(nsError.localizedDescription)"
     }
 
     private func loadManager(_ completion: @escaping () -> Void) {
@@ -220,27 +249,55 @@ final class CorePlugin: NSObject {
             completion(true)
             return
         }
-        guard journal.initParams != nil, journal.setupParams != nil else {
-            NSLog("FlClashX: no applied profile to start the tunnel with")
+        guard packetTunnelBundle?.bundleIdentifier != nil else {
+            showStartFailure("PacketTunnel extension missing or invalid.")
             completion(false)
             return
         }
-        saveJournal()
+        guard FlClashShared.containerURL != nil else {
+            showStartFailure("App Group unavailable: \(FlClashShared.appGroup). Check signing and App Groups entitlement.")
+            completion(false)
+            return
+        }
+        guard journal.initParams != nil, journal.setupParams != nil else {
+            showStartFailure("No applied profile to start the tunnel with.")
+            completion(false)
+            return
+        }
+        do {
+            try journal.save()
+        } catch {
+            showStartFailure("Saving tunnel journal failed: \(describeError(error))")
+            completion(false)
+            return
+        }
         prepareManager { [weak self] manager, error in
-            guard let self, let manager else {
-                NSLog("FlClashX: VPN configuration refused: %@", error?.localizedDescription ?? "")
+            guard let self else { completion(false); return }
+            guard let manager else {
+                self.showStartFailure("VPN configuration refused: \(self.describeError(error))")
                 completion(false)
                 return
             }
             do {
                 try manager.connection.startVPNTunnel()
             } catch {
-                NSLog("FlClashX: starting the tunnel failed: %@", error.localizedDescription)
+                self.showStartFailure("Starting tunnel failed: \(self.describeError(error))")
                 completion(false)
                 return
             }
             self.waitForStatus(manager, until: [.connected, .disconnected, .invalid], timeout: 60) {
-                completion($0 == .connected)
+                let status = $0
+                if status != .connected {
+                    let context = "VPN status: \(status.rawValue); provider: \(self.providerBundleIdentifier)"
+                    if #available(iOS 16.0, *) {
+                        manager.connection.fetchLastDisconnectError { error in
+                            self.showStartFailure("\(context)\n\(self.describeError(error))")
+                        }
+                    } else {
+                        self.showStartFailure(context)
+                    }
+                }
+                completion(status == .connected)
             }
         }
     }
