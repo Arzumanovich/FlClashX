@@ -93,7 +93,12 @@ jobs:
       # flutter create keeps every file already under ios/.
       - name: Generate the Xcode project
         run: |
-          flutter create --platforms=ios --org com.follow --project-name fl_clash .
+          flutter create --no-pub --platforms=ios --org com.follow --project-name fl_clash .
+          # flutter create also touches files outside ios/: its pub run would
+          # move pubspec.lock past the versions the app is written against.
+          git checkout -- pubspec.lock .metadata
+          git clean -fq -- test/widget_test.dart
+          flutter pub get
           git status --short
           gem list -i xcodeproj >/dev/null || sudo gem install xcodeproj --no-document
           ruby ios/scripts/configure_project.rb

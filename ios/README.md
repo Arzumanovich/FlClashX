@@ -34,7 +34,8 @@ Flutter UI ──channels──▶ CorePlugin (Runner)
 ```sh
 ios/scripts/build_core.sh                          # Go-ядро → ios/Frameworks/FlClashCore.xcframework
 flutter pub get
-flutter create --platforms=ios --org com.follow --project-name fl_clash .
+flutter create --no-pub --platforms=ios --org com.follow --project-name fl_clash .
+git checkout -- pubspec.lock .metadata && git clean -fq -- test/widget_test.dart
 FLCLASH_BUNDLE_ID=com.example.flclashx ruby ios/scripts/configure_project.rb
 flutter build ios --release --no-codesign
 ```
