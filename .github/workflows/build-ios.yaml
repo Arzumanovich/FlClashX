@@ -117,8 +117,11 @@ jobs:
         run: |
           if ! flutter build ios --release --no-codesign -v > build.log 2>&1; then
             grep -n -E "error:|error \(|: error|requires a development team|requires a provisioning|Signing for|No profiles|code signing" build.log | grep -v "warning:" | head -n 120
-            echo "----- tail -----"
-            tail -n 60 build.log
+            echo "----- xcodebuild failures -----"
+            grep -n -i -E "\*\* (BUILD|ARCHIVE) FAILED|The following build commands failed|PhaseScriptExecution|CompileSwift|Ld |SwiftCompile|Command .* failed|failed with exit code" build.log | head -n 60
+            echo "----- before the summary -----"
+            line=$(grep -n "Failed to build iOS app" build.log | head -n 1 | cut -d: -f1)
+            sed -n "$(( line > 300 ? line - 300 : 1 )),${line}p" build.log
             exit 1
           fi
           tail -n 5 build.log
