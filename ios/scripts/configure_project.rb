@@ -155,6 +155,19 @@ end
 project.build_configurations.each do |config|
   config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = DEPLOYMENT_TARGET
 end
+
+# With no team the build is for sideloading, which re-signs every bundle; an
+# extension with entitlements would otherwise demand a team even under
+# `flutter build ios --no-codesign`.
+if TEAM_ID.empty?
+  [runner, extension].each do |target|
+    target.build_configurations.each do |config|
+      config.build_settings['CODE_SIGNING_ALLOWED'] = 'NO'
+      config.build_settings['CODE_SIGNING_REQUIRED'] = 'NO'
+      config.build_settings['CODE_SIGN_IDENTITY'] = ''
+    end
+  end
+end
 project.save
 
 # --- Runner's Info.plist ---------------------------------------------------
