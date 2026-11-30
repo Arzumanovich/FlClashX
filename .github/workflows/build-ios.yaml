@@ -11,6 +11,15 @@ on:
         description: Bundle identifier (the extension gets .PacketTunnel)
         required: false
         default: com.follow.clashx
+      runner:
+        description: Runner label
+        required: false
+        default: macos-15-intel
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-15
+          - macos-26
   push:
     branches:
       - ios-port
@@ -29,9 +38,10 @@ env:
 jobs:
   ios:
     name: iOS (unsigned)
-    # macos-26 arm64 runners are often out of capacity; macos-15 has the
-    # larger pool and carries Xcode 26 alongside 16.
-    runs-on: macos-15
+    # The arm64 macOS pools (macos-15, macos-26) are often out of capacity, and
+    # a job nobody picks up is dropped after 15 minutes. Nothing here needs an
+    # arm64 host: gomobile, cargo and Xcode all cross-compile for the device.
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 90
     steps:
       - name: Checkout
