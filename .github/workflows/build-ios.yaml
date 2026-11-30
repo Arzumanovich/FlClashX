@@ -104,6 +104,9 @@ jobs:
         working-directory: plugins/rust_api/rust
         run: |
           export BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios="-isysroot $(xcrun --sdk iphoneos --show-sdk-path)"
+          # The deployment target Flutter's build hook passes; without it rustc
+          # links for iOS 10 against C objects built for the SDK's own version.
+          export IPHONEOS_DEPLOYMENT_TARGET=15.0
           rustup target list --installed
           cargo build --release --lib --target aarch64-apple-ios 2>&1 | tail -n 150
           exit "${PIPESTATUS[0]}"
