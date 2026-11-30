@@ -111,8 +111,17 @@ jobs:
           cargo build --release --lib --target aarch64-apple-ios 2>&1 | tail -n 150
           exit "${PIPESTATUS[0]}"
 
+      # Verbose, because on failure flutter build prints only a summary (or a
+      # canned signing hint); the xcodebuild errors are pulled out of the log.
       - name: Build
-        run: flutter build ios --release --no-codesign
+        run: |
+          if ! flutter build ios --release --no-codesign -v > build.log 2>&1; then
+            grep -n -E "error:|error \(|: error|requires a development team|requires a provisioning|Signing for|No profiles|code signing" build.log | grep -v "warning:" | head -n 120
+            echo "----- tail -----"
+            tail -n 60 build.log
+            exit 1
+          fi
+          tail -n 5 build.log
 
       - name: Package the .ipa
         run: |
@@ -138,6 +147,7 @@ jobs:
         with:
           name: ios-project
           path: |
+            build.log
             ios/Runner.xcodeproj
             ios/Runner/Info.plist
             ios/Runner/AppDelegate.swift
