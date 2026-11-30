@@ -37,7 +37,7 @@ func mihomoConfig(cfg *config.Config) *config.Config {
 	general.VmessConfig = openedConfig(ports.VmessConfig, openedVmess)
 	general.TuicServer = listener.GetTuicConf()
 	general.Tun = LC.Tun{}
-	if !isAndroid {
+	if !hostDrivesTun {
 		general.Tun = listener.LastTunConf
 	}
 	shadow := *cfg

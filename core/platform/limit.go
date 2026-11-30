@@ -1,4 +1,4 @@
-//go:build android
+//go:build android || ios
 
 package platform
 
@@ -84,8 +84,17 @@ func disarmProbe(err error) {
 	log.Errorln("[APP] fd pressure probe disabled after an unexpected error: %v", err)
 }
 
+// Darwin has no procfs; its fdesc mount lists the caller's own descriptors.
+var fdDirs = []string{"/proc/self/fd", "/dev/fd"}
+
 func openFdCount() int {
-	dir, err := os.Open("/proc/self/fd")
+	var dir *os.File
+	var err error
+	for _, path := range fdDirs {
+		if dir, err = os.Open(path); err == nil {
+			break
+		}
+	}
 	if err != nil {
 		return -1
 	}

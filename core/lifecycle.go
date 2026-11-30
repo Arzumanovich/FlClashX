@@ -18,7 +18,9 @@ import (
 	"github.com/metacubex/mihomo/tunnel/statistic"
 )
 
-const isAndroid = runtime.GOOS == "android"
+// Android and iOS hand the core a TUN descriptor from their VPN service, so
+// the core never opens a TUN device of its own there.
+const hostDrivesTun = runtime.GOOS == "android" || runtime.GOOS == "ios"
 
 var (
 	isInit     atomic.Bool
@@ -94,7 +96,7 @@ func updateListeners(cfg *config.Config) {
 	listener.ReCreateVmess(general.VmessConfig, trafficTunnel)
 	listener.ReCreateTuic(general.TuicServer, trafficTunnel)
 	patchForwardTunnels(cfg.Tunnels)
-	if !isAndroid {
+	if !hostDrivesTun {
 		openTun(general.Tun, trafficTunnel)
 		if general.Tun.Enable && !tunListening() {
 			sendMessage(TunFailedMessage, nil)
@@ -115,7 +117,7 @@ var (
 func handleGetTunFailed() bool {
 	configMu.Lock()
 	defer configMu.Unlock()
-	return !isAndroid && isRunning.Load() && currentConfig != nil &&
+	return !hostDrivesTun && isRunning.Load() && currentConfig != nil &&
 		currentConfig.General.Tun.Enable && !tunListening()
 }
 
@@ -135,7 +137,7 @@ func stopListeners() {
 	listener.ReCreateShadowSocks("", trafficTunnel)
 	listener.ReCreateVmess("", trafficTunnel)
 	listener.ReCreateTuic(LC.TuicServer{}, trafficTunnel)
-	if !isAndroid {
+	if !hostDrivesTun {
 		listener.ReCreateTun(LC.Tun{}, trafficTunnel)
 	}
 }

@@ -1,4 +1,4 @@
-//go:build android
+//go:build android || ios
 
 // Every callback returns an error so that gobind clears a Java exception and
 // hands it over as that error; a method without one leaves the exception
@@ -90,4 +90,10 @@ func UpdateDns(value string) {
 
 func ResetNetwork() {
 	core.ResetNetwork()
+}
+
+// SetMemoryLimit is for the iOS packet tunnel provider, which the system
+// terminates once it outgrows its memory allowance.
+func SetMemoryLimit(limit int64) {
+	core.SetMemoryLimit(limit)
 }

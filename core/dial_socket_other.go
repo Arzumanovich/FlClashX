@@ -1,4 +1,4 @@
-//go:build !android && !windows && !linux
+//go:build !android && !ios && !windows && !linux
 
 package core
 

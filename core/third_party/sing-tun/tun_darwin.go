@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"runtime"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -544,5 +545,10 @@ func addRoute(destination netip.Prefix, gateway netip.Addr) error {
 }
 
 func flushDNSCache() {
+	// iOS has no dscacheutil and forbids spawning processes; the
+	// NetworkExtension that owns the tunnel flushes the resolver itself.
+	if runtime.GOOS == "ios" {
+		return
+	}
 	shell.Exec("dscacheutil", "-flushcache").Run()
 }
