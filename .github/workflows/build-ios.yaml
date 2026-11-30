@@ -1,0 +1,118 @@
+name: build-ios
+
+# An unsigned iOS build: the app and its packet tunnel extension, packaged as
+# an .ipa that a sideloading tool (Sideloadly, AltStore) re-signs. With a free
+# Apple ID the VPN itself cannot start: NetworkExtension needs a paid account.
+
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_id:
+        description: Bundle identifier (the extension gets .PacketTunnel)
+        required: false
+        default: com.follow.clashx
+  push:
+    branches:
+      - ios-port
+    paths-ignore:
+      - '**.md'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FLUTTER_VERSION: '3.50.0'
+  GO_VERSION: '1.27.1'
+  FLCLASH_BUNDLE_ID: ${{ inputs.bundle_id || 'com.follow.clashx' }}
+
+jobs:
+  ios:
+    name: iOS (unsigned)
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Xcode
+        run: |
+          sudo xcode-select -s /Applications/Xcode_26.3.app || sudo xcode-select -s /Applications/Xcode_26.2.app
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: core/go.sum
+
+      - name: Setup Rust
+        working-directory: plugins/rust_api/rust
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal \
+            --target aarch64-apple-ios,aarch64-apple-ios-sim,aarch64-apple-darwin
+          rustc --version
+
+      - name: Setup Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ios
+          workspaces: plugins/rust_api/rust
+          cache-directories: .dart_tool/hooks_runner
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Build the Go core (gomobile)
+        run: ios/scripts/build_core.sh
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      # The Xcode project is generated, then shaped by configure_project.rb;
+      # flutter create keeps every file already under ios/.
+      - name: Generate the Xcode project
+        run: |
+          flutter create --platforms=ios --org com.follow --project-name fl_clash .
+          git status --short
+          gem list -i xcodeproj >/dev/null || sudo gem install xcodeproj --no-document
+          ruby ios/scripts/configure_project.rb
+
+      - name: Build
+        run: flutter build ios --release --no-codesign
+
+      - name: Package the .ipa
+        run: |
+          app=build/ios/iphoneos/Runner.app
+          test -d "$app/PlugIns/PacketTunnel.appex"
+          mkdir -p dist/Payload
+          cp -R "$app" dist/Payload/
+          version=$(sed -n 's/^version: *\([^+]*\).*/\1/p' pubspec.yaml)
+          (cd dist && zip -qry "FlClashX-$version-ios-unsigned.ipa" Payload)
+          ls -lh dist/*.ipa
+          du -sh "$app" "$app/PlugIns/PacketTunnel.appex"
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: FlClashX-ios-unsigned
+          path: dist/*.ipa
+          if-no-files-found: error
+
+      - name: Upload the generated Xcode project
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-project
+          path: |
+            ios/Runner.xcodeproj
+            ios/Runner/Info.plist
+            ios/Runner/AppDelegate.swift
+            ios/Podfile
+          if-no-files-found: ignore

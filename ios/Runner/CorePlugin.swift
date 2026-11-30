@@ -1,0 +1,523 @@
+import FlClashCore
+import Flutter
+import NetworkExtension
+import UIKit
+
+/// Answers the `com.follow.clashx/service` and `/core` channels lib/plugins
+/// service.dart talks to, the contract Android's ServicePlugin answers.
+///
+/// Two cores run: the app's own (parsing, validation, offline work, home in
+/// the app sandbox) and the packet tunnel extension's (the running config).
+/// While the tunnel is connected, runtime calls go to the extension and state
+/// changes go to both; the journal in the App Group lets the extension rebuild
+/// the app core's state whenever it starts.
+final class CorePlugin: NSObject {
+    private static var instance: CorePlugin?
+
+    static func register(with registry: FlutterPluginRegistry) {
+        guard instance == nil,
+              let registrar = registry.registrar(forPlugin: "FlClashCorePlugin")
+        else {
+            return
+        }
+        instance = CorePlugin(messenger: registrar.messenger())
+    }
+
+    private static let packageName = "com.follow.clashx"
+
+    /// Calls that read the app's own files or touch only the app core.
+    private static let appCoreMethods: Set<String> = [
+        "initClash", "getIsInit", "shutdown", "validateConfig", "decryptConfig",
+        "validateProxies", "validateFilters", "convertProxies", "encodeShareLinks",
+        "decodeShareLinks", "getConfig", "getProfileBase", "getProfileOutbounds",
+        "buildProfile", "dumpRuleSet", "compileRuleSet", "clearEffect",
+    ]
+    /// State both cores must agree on.
+    private static let mirroredMethods: Set<String> = [
+        "setupConfig", "updateConfig", "changeProxy", "startLog", "stopLog", "setHostActive",
+    ]
+    /// The extension opens its listeners with the tunnel, and the app core
+    /// must never bind the extension's ports.
+    private static let listenerMethods: Set<String> = ["startListener", "stopListener"]
+
+    private let serviceChannel: FlutterMethodChannel
+    private let coreChannel: FlutterMethodChannel
+
+    private var manager: NETunnelProviderManager?
+    private var statusObserver: NSObjectProtocol?
+    private var lastStatus: NEVPNStatus = .invalid
+    private var journal = TunnelJournal.load() ?? TunnelJournal()
+    private var appHomeDir: String?
+    private var commandRevision = 0
+    private var pollTimer: Timer?
+    private var polling = false
+    private var logging = false
+    private var hostActive: Any?
+
+    private var tunnelSession: NETunnelProviderSession? {
+        guard let session = manager?.connection as? NETunnelProviderSession,
+              session.status == .connected
+        else {
+            return nil
+        }
+        return session
+    }
+
+    private init(messenger: FlutterBinaryMessenger) {
+        serviceChannel = FlutterMethodChannel(
+            name: "\(Self.packageName)/service",
+            binaryMessenger: messenger
+        )
+        coreChannel = FlutterMethodChannel(
+            name: "\(Self.packageName)/core",
+            binaryMessenger: messenger
+        )
+        super.init()
+        serviceChannel.setMethodCallHandler { [weak self] call, result in
+            self?.handleService(call, result)
+        }
+        coreChannel.setMethodCallHandler { [weak self] call, result in
+            self?.handleCore(call, result)
+        }
+        CoreBridge.setEventListener { [weak self] data in
+            DispatchQueue.main.async {
+                // The extension's events describe the running config; the app
+                // core's mirrored setups would only repeat them.
+                guard let self, self.tunnelSession == nil else { return }
+                self.sendEvent(data)
+            }
+        }
+    }
+
+    // MARK: Service channel
+
+    private func handleService(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
+        switch call.method {
+        case "init":
+            loadManager { [weak self] in
+                self?.refreshStatus()
+                result("")
+            }
+        case "syncState":
+            syncState(call.arguments as? String)
+            result("")
+        case "start":
+            commandRevision = call.arguments as? Int ?? commandRevision
+            start { result($0) }
+        case "stop":
+            commandRevision = call.arguments as? Int ?? commandRevision
+            stop { result($0) }
+        case "restart":
+            commandRevision = call.arguments as? Int ?? commandRevision
+            stop { [weak self] _ in
+                guard let self else { return result(false) }
+                self.start { result($0) }
+            }
+        case "shutdown":
+            result(true)
+        case "getRunTime":
+            if let date = manager?.connection.connectedDate, manager?.connection.status == .connected {
+                result(Int(date.timeIntervalSince1970 * 1000))
+            } else {
+                result(0)
+            }
+        default:
+            result(FlutterMethodNotImplemented)
+        }
+    }
+
+    private func syncState(_ arguments: String?) {
+        guard let data = arguments?.data(using: .utf8),
+              let state = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else {
+            return
+        }
+        if let vpnOptions = state["vpnOptions"] as? [String: Any] {
+            journal.vpnOptions = vpnOptions
+            saveJournal()
+        }
+    }
+
+    // MARK: Tunnel lifecycle
+
+    private var providerBundleIdentifier: String {
+        (Bundle.main.bundleIdentifier ?? Self.packageName) + ".PacketTunnel"
+    }
+
+    private func loadManager(_ completion: @escaping () -> Void) {
+        NETunnelProviderManager.loadAllFromPreferences { [weak self] managers, error in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if let error {
+                    NSLog("FlClashX: loading the VPN configuration failed: %@", error.localizedDescription)
+                }
+                let identifier = self.providerBundleIdentifier
+                let existing = managers?.first {
+                    ($0.protocolConfiguration as? NETunnelProviderProtocol)?
+                        .providerBundleIdentifier == identifier
+                }
+                if let existing {
+                    self.adopt(existing)
+                }
+                completion()
+            }
+        }
+    }
+
+    private func adopt(_ manager: NETunnelProviderManager) {
+        self.manager = manager
+        if let statusObserver {
+            NotificationCenter.default.removeObserver(statusObserver)
+        }
+        statusObserver = NotificationCenter.default.addObserver(
+            forName: .NEVPNStatusDidChange,
+            object: manager.connection,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshStatus()
+        }
+    }
+
+    /// Creates or re-enables the configuration; the first save is what shows
+    /// the system's "Add VPN Configuration" prompt.
+    private func prepareManager(_ completion: @escaping (NETunnelProviderManager?, Error?) -> Void) {
+        loadManager { [weak self] in
+            guard let self else { return }
+            let manager = self.manager ?? NETunnelProviderManager()
+            let configuration = (manager.protocolConfiguration as? NETunnelProviderProtocol)
+                ?? NETunnelProviderProtocol()
+            let needsSave = self.manager == nil || !manager.isEnabled
+                || configuration.providerBundleIdentifier != self.providerBundleIdentifier
+            guard needsSave else {
+                completion(manager, nil)
+                return
+            }
+            configuration.providerBundleIdentifier = self.providerBundleIdentifier
+            configuration.serverAddress = "FlClashX"
+            manager.protocolConfiguration = configuration
+            manager.localizedDescription = "FlClashX"
+            manager.isEnabled = true
+            manager.saveToPreferences { error in
+                if let error {
+                    DispatchQueue.main.async { completion(nil, error) }
+                    return
+                }
+                // A configuration just saved has to be reloaded before it starts.
+                manager.loadFromPreferences { error in
+                    DispatchQueue.main.async {
+                        if error == nil {
+                            self.adopt(manager)
+                        }
+                        completion(error == nil ? manager : nil, error)
+                    }
+                }
+            }
+        }
+    }
+
+    private func start(_ completion: @escaping (Bool) -> Void) {
+        if manager?.connection.status == .connected {
+            completion(true)
+            return
+        }
+        guard journal.initParams != nil, journal.setupParams != nil else {
+            NSLog("FlClashX: no applied profile to start the tunnel with")
+            completion(false)
+            return
+        }
+        saveJournal()
+        prepareManager { [weak self] manager, error in
+            guard let self, let manager else {
+                NSLog("FlClashX: VPN configuration refused: %@", error?.localizedDescription ?? "")
+                completion(false)
+                return
+            }
+            do {
+                try manager.connection.startVPNTunnel()
+            } catch {
+                NSLog("FlClashX: starting the tunnel failed: %@", error.localizedDescription)
+                completion(false)
+                return
+            }
+            self.waitForStatus(manager, until: [.connected, .disconnected, .invalid], timeout: 60) {
+                completion($0 == .connected)
+            }
+        }
+    }
+
+    private func stop(_ completion: @escaping (Bool) -> Void) {
+        guard let manager, manager.connection.status != .disconnected,
+              manager.connection.status != .invalid
+        else {
+            completion(true)
+            return
+        }
+        manager.connection.stopVPNTunnel()
+        waitForStatus(manager, until: [.disconnected, .invalid], timeout: 20) { _ in
+            completion(true)
+        }
+    }
+
+    private func waitForStatus(
+        _ manager: NETunnelProviderManager,
+        until statuses: Set<NEVPNStatus>,
+        timeout: TimeInterval,
+        _ completion: @escaping (NEVPNStatus) -> Void
+    ) {
+        var observer: NSObjectProtocol?
+        var finished = false
+        let finish = { (status: NEVPNStatus) in
+            guard !finished else { return }
+            finished = true
+            if let observer {
+                NotificationCenter.default.removeObserver(observer)
+            }
+            completion(status)
+        }
+        observer = NotificationCenter.default.addObserver(
+            forName: .NEVPNStatusDidChange,
+            object: manager.connection,
+            queue: .main
+        ) { _ in
+            let status = manager.connection.status
+            if statuses.contains(status) {
+                finish(status)
+            }
+        }
+        // No check of the status as it stands: right after startVPNTunnel it
+        // still reads disconnected. Its changes arrive on this (main) queue,
+        // so none can slip in before the observer.
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeout) {
+            finish(manager.connection.status)
+        }
+    }
+
+    private func refreshStatus() {
+        let status = manager?.connection.status ?? .invalid
+        let previous = lastStatus
+        lastStatus = status
+        if status == .connected, previous != .connected {
+            resyncTunnel()
+            startPolling()
+        } else if status != .connected {
+            stopPolling()
+        }
+        let wasRunning = previous == .connected || previous == .connecting || previous == .reasserting
+        if wasRunning, status == .disconnected || status == .invalid {
+            serviceChannel.invokeMethod("stopped", arguments: commandRevision)
+        }
+    }
+
+    /// Log streaming and host activity are per-core switches the journal does
+    /// not carry; a fresh extension core hears the app's current ones.
+    private func resyncTunnel() {
+        if logging {
+            sendToTunnel(CoreBridge.call("startLog", nil)) { _ in }
+        }
+        if let hostActive {
+            sendToTunnel(CoreBridge.call("setHostActive", hostActive)) { _ in }
+        }
+    }
+
+    // MARK: Core channel
+
+    private func handleCore(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
+        guard call.method == "invokeMethod",
+              let text = call.arguments as? String,
+              let data = text.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let method = json["method"] as? String
+        else {
+            result(FlutterMethodNotImplemented)
+            return
+        }
+        let reply: (Data?) -> Void = { data in
+            DispatchQueue.main.async {
+                result(data.map { FlutterStandardTypedData(bytes: $0) })
+            }
+        }
+        let arguments = json["arguments"]
+
+        if Self.listenerMethods.contains(method) {
+            reply(Self.response(id: json["id"], result: true))
+            return
+        }
+        if method == "initClash", let params = arguments as? [String: Any] {
+            recordInit(params)
+        }
+        if Self.appCoreMethods.contains(method) {
+            CoreBridge.invoke(text) { reply($0) }
+            return
+        }
+        if Self.mirroredMethods.contains(method) {
+            let tunnelCall = record(method, arguments, json: json) ?? text
+            if tunnelSession == nil {
+                CoreBridge.invoke(text) { reply($0) }
+                return
+            }
+            CoreBridge.invoke(text) { _ in }
+            sendToTunnel(tunnelCall, fallback: text, reply)
+            return
+        }
+        if tunnelSession == nil {
+            CoreBridge.invoke(text) { reply($0) }
+        } else {
+            sendToTunnel(text, fallback: text, reply)
+        }
+    }
+
+    private func recordInit(_ params: [String: Any]) {
+        appHomeDir = params["home-dir"] as? String
+        var tunnelParams = params
+        if let home = FlClashShared.coreHomeURL {
+            try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+            tunnelParams["home-dir"] = home.path
+        }
+        journal.initParams = tunnelParams
+        saveJournal()
+    }
+
+    /// Records a state change for the extension; returns the call to send it,
+    /// when that differs from the app core's.
+    private func record(_ method: String, _ arguments: Any?, json: [String: Any]) -> String? {
+        switch method {
+        case "setupConfig":
+            guard let params = arguments as? [String: Any] else { return nil }
+            let tunnelParams = groupSetupParams(params)
+            journal.setupParams = tunnelParams
+            journal.picks = []
+            saveJournal()
+            var tunnelCall = json
+            tunnelCall["arguments"] = tunnelParams
+            return tunnelCall.jsonString
+        case "updateConfig":
+            journal.updateParams = arguments as? [String: Any]
+            saveJournal()
+        case "changeProxy":
+            if let params = arguments as? [String: Any] {
+                journal.recordPick(params)
+                saveJournal()
+            }
+        case "startLog":
+            logging = true
+        case "stopLog":
+            logging = false
+        case "setHostActive":
+            hostActive = arguments
+        default:
+            break
+        }
+        return nil
+    }
+
+    /// The extension cannot read the app's sandbox, so the files a setup reads
+    /// are copied into the group and the setup is pointed at the copies.
+    private func groupSetupParams(_ params: [String: Any]) -> [String: Any] {
+        guard let home = FlClashShared.coreHomeURL else { return params }
+        try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        var tunnelParams = params
+        if var base = params["base"] as? [String: Any], let path = base["path"] as? String {
+            let copy = home.appendingPathComponent("profile-base.yaml")
+            if Self.copyFile(from: path, to: copy) {
+                base["path"] = copy.path
+                tunnelParams["base"] = base
+            }
+        } else if let appHomeDir {
+            let source = (appHomeDir as NSString).appendingPathComponent("config.yaml")
+            _ = Self.copyFile(from: source, to: home.appendingPathComponent("config.yaml"))
+        }
+        return tunnelParams
+    }
+
+    private static func copyFile(from source: String, to destination: URL) -> Bool {
+        do {
+            let data = try Data(contentsOf: URL(fileURLWithPath: source))
+            try data.write(to: destination, options: .atomic)
+            return true
+        } catch {
+            NSLog("FlClashX: copying %@ for the tunnel failed: %@", source, error.localizedDescription)
+            return false
+        }
+    }
+
+    private func saveJournal() {
+        do {
+            try journal.save()
+        } catch {
+            NSLog("FlClashX: saving the tunnel journal failed: %@", error.localizedDescription)
+        }
+    }
+
+    // MARK: Tunnel IPC
+
+    private func sendToTunnel(_ call: String, fallback: String? = nil, _ reply: @escaping (Data?) -> Void) {
+        guard let session = tunnelSession, let payload = call.data(using: .utf8) else {
+            if let fallback {
+                CoreBridge.invoke(fallback) { reply($0) }
+            } else {
+                reply(nil)
+            }
+            return
+        }
+        do {
+            try session.sendProviderMessage(TunnelMessage.encode(.invoke, payload)) { response in
+                if let response {
+                    reply(response)
+                } else if let fallback {
+                    CoreBridge.invoke(fallback) { reply($0) }
+                } else {
+                    reply(nil)
+                }
+            }
+        } catch {
+            if let fallback {
+                CoreBridge.invoke(fallback) { reply($0) }
+            } else {
+                reply(nil)
+            }
+        }
+    }
+
+    private func startPolling() {
+        guard pollTimer == nil else { return }
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            self?.pollEvents()
+        }
+        pollEvents()
+    }
+
+    private func stopPolling() {
+        pollTimer?.invalidate()
+        pollTimer = nil
+        polling = false
+    }
+
+    private func pollEvents() {
+        guard !polling, let session = tunnelSession else { return }
+        polling = true
+        do {
+            try session.sendProviderMessage(TunnelMessage.encode(.pollEvents)) { [weak self] response in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.polling = false
+                    guard let response else { return }
+                    for event in TunnelMessage.unframe(response) {
+                        self.sendEvent(event)
+                    }
+                }
+            }
+        } catch {
+            polling = false
+        }
+    }
+
+    private func sendEvent(_ data: Data) {
+        serviceChannel.invokeMethod("event", arguments: FlutterStandardTypedData(bytes: data))
+    }
+
+    private static func response(id: Any?, result: Any) -> Data? {
+        var response: [String: Any] = ["result": result]
+        response["id"] = id
+        return try? JSONSerialization.data(withJSONObject: response)
+    }
+}

@@ -1,0 +1,363 @@
+import FlClashCore
+import Network
+import NetworkExtension
+
+/// Runs the Go core for the tunnel. The app leaves a journal of its core's
+/// state in the App Group; the extension replays it (the same quickSetup the
+/// Android service runs), hands the core the utun descriptor, and from then on
+/// answers the app's core calls over NETunnelProviderSession messages.
+final class PacketTunnelProvider: NEPacketTunnelProvider {
+    private let eventQueue = DispatchQueue(label: "flclashx.tunnel.events")
+    private var events: [Data] = []
+    private var lastPoll = Date.distantPast
+    private var listening = false
+    private var pathMonitor: NWPathMonitor?
+    private var lastPathSignature: String?
+
+    /// Event batches kept for a poll; the oldest go first once it is full.
+    private static let maxQueuedEvents = 256
+    /// Without a poll this long the app is gone, and so is the listener.
+    private static let pollTimeout: TimeInterval = 15
+
+    override func startTunnel(
+        options: [String: NSObject]?,
+        completionHandler: @escaping (Error?) -> Void
+    ) {
+        log("start requested")
+        MobileSetMemoryLimit(FlClashShared.extensionMemoryLimit)
+        guard let journal = TunnelJournal.load(),
+              let initParams = journal.initParams,
+              let setupParams = journal.setupParams
+        else {
+            completionHandler(TunnelError.message("Open FlClashX and pick a profile first."))
+            return
+        }
+        let vpn = VpnSettings(journal.vpnOptions ?? [:])
+        setTunnelNetworkSettings(vpn.networkSettings()) { [weak self] error in
+            guard let self else { return }
+            if let error {
+                self.log("network settings failed: \(error.localizedDescription)")
+                completionHandler(error)
+                return
+            }
+            DispatchQueue.global(qos: .userInitiated).async {
+                completionHandler(self.bringUpCore(
+                    journal: journal,
+                    initParams: initParams,
+                    setupParams: setupParams,
+                    vpn: vpn
+                ))
+            }
+        }
+    }
+
+    private func bringUpCore(
+        journal: TunnelJournal,
+        initParams: [String: Any],
+        setupParams: [String: Any],
+        vpn: VpnSettings
+    ) -> Error? {
+        if let home = FlClashShared.coreHomeURL {
+            try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        }
+        guard let setupMessage = quickSetup(initParams, setupParams) else {
+            return TunnelError.message("The core did not answer its setup.")
+        }
+        if !setupMessage.isEmpty {
+            log("setup failed: \(setupMessage)")
+            return TunnelError.message(setupMessage)
+        }
+        if let updateParams = journal.updateParams {
+            let response = CoreBridge.invokeSync(CoreBridge.call("updateConfig", updateParams))
+            if let message = CoreBridge.errorMessage(response) {
+                log("updateConfig: \(message)")
+            }
+        }
+        for pick in journal.picks {
+            _ = CoreBridge.invokeSync(CoreBridge.call("changeProxy", pick))
+        }
+        guard let fd = tunnelFileDescriptor() else {
+            return TunnelError.message("No tunnel descriptor found.")
+        }
+        guard MobileStartIOSTun(fd, vpn.stack, vpn.coreAddress, vpn.coreDns, vpn.coreOptions) else {
+            return TunnelError.message("The core rejected the tunnel.")
+        }
+        startPathMonitor()
+        log("tunnel up (fd \(fd), stack \(vpn.stack))")
+        return nil
+    }
+
+    private func quickSetup(_ initParams: [String: Any], _ setupParams: [String: Any]) -> String? {
+        guard let initJson = initParams.jsonString, let setupJson = setupParams.jsonString else {
+            return "The saved core state is unreadable."
+        }
+        let semaphore = DispatchSemaphore(value: 0)
+        var message: String?
+        MobileQuickSetup(initJson, setupJson, CoreResultHandler { data in
+            message = String(data: data, encoding: .utf8) ?? ""
+            semaphore.signal()
+        })
+        return semaphore.wait(timeout: .now() + 90) == .success ? message : nil
+    }
+
+    override func stopTunnel(
+        with reason: NEProviderStopReason,
+        completionHandler: @escaping () -> Void
+    ) {
+        log("stop: reason \(reason.rawValue)")
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        CoreBridge.setEventListener(nil)
+        MobileStopTun()
+        completionHandler()
+    }
+
+    override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
+        guard let (kind, payload) = TunnelMessage.decode(messageData) else {
+            completionHandler?(nil)
+            return
+        }
+        switch kind {
+        case .invoke:
+            guard let call = String(data: payload, encoding: .utf8) else {
+                completionHandler?(nil)
+                return
+            }
+            CoreBridge.invoke(call) { completionHandler?($0) }
+        case .pollEvents:
+            completionHandler?(drainEvents())
+        }
+    }
+
+    override func sleep(completionHandler: @escaping () -> Void) {
+        completionHandler()
+    }
+
+    override func wake() {
+        MobileResetNetwork()
+    }
+
+    // MARK: Events
+
+    /// The core encodes events only while someone listens, so the listener is
+    /// held only while the app keeps polling.
+    private func drainEvents() -> Data {
+        eventQueue.sync {
+            lastPoll = Date()
+            if !listening {
+                listening = true
+                CoreBridge.setEventListener { [weak self] data in
+                    self?.enqueue(data)
+                }
+            }
+            let drained = events
+            events.removeAll(keepingCapacity: true)
+            return TunnelMessage.frame(drained)
+        }
+    }
+
+    private func enqueue(_ data: Data) {
+        eventQueue.async { [weak self] in
+            guard let self else { return }
+            if Date().timeIntervalSince(self.lastPoll) > Self.pollTimeout {
+                self.listening = false
+                self.events.removeAll()
+                CoreBridge.setEventListener(nil)
+                return
+            }
+            self.events.append(data)
+            if self.events.count > Self.maxQueuedEvents {
+                self.events.removeFirst(self.events.count - Self.maxQueuedEvents)
+            }
+        }
+    }
+
+    // MARK: Network changes
+
+    /// Android resets the core's connections when the default network changes;
+    /// a path change here is the same moment.
+    private func startPathMonitor() {
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            guard let self else { return }
+            let signature = path.availableInterfaces
+                .filter { path.usesInterfaceType($0.type) }
+                .map(\.name)
+                .joined(separator: ",") + "|\(path.status)"
+            if self.lastPathSignature == nil {
+                self.lastPathSignature = signature
+                return
+            }
+            guard signature != self.lastPathSignature else { return }
+            self.lastPathSignature = signature
+            if path.status == .satisfied {
+                self.log("network changed: \(signature)")
+                MobileResetNetwork()
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "flclashx.tunnel.path"))
+        pathMonitor = monitor
+    }
+
+    // MARK: Helpers
+
+    private func tunnelFileDescriptor() -> Int32? {
+        if let fd = packetFlow.value(forKeyPath: "socket.fileDescriptor") as? Int32, fd > 0 {
+            return fd
+        }
+        let fd = MobileGetTunnelFileDescriptor()
+        return fd > 0 ? fd : nil
+    }
+
+    private func log(_ message: String) {
+        NSLog("FlClashX tunnel: %@", message)
+        guard let url = FlClashShared.extensionLogURL else { return }
+        let line = "\(ISO8601DateFormatter().string(from: Date())) \(message)\n"
+        guard let data = line.data(using: .utf8) else { return }
+        if let handle = try? FileHandle(forWritingTo: url) {
+            defer { try? handle.close() }
+            // A log past 256 KB starts over rather than growing in the group.
+            if (try? handle.seekToEnd()) ?? 0 > 256 << 10 {
+                try? handle.truncate(atOffset: 0)
+            }
+            try? handle.write(contentsOf: data)
+        } else {
+            try? data.write(to: url)
+        }
+    }
+}
+
+enum TunnelError: LocalizedError {
+    case message(String)
+
+    var errorDescription: String? {
+        switch self {
+        case let .message(message): return message
+        }
+    }
+}
+
+/// The VpnOptions Flutter saves, read the way android/service's VpnOptions.kt
+/// reads them.
+struct VpnSettings {
+    let ipv6: Bool
+    let dnsHijacking: Bool
+    let systemProxy: Bool
+    let port: Int
+    let bypassDomain: [String]
+    let stack: String
+    let routeAddress: [String]
+    let excludesAllRoutes: Bool
+    let mtu: Int
+    let congestionController: String
+
+    init(_ json: [String: Any]) {
+        ipv6 = json["ipv6"] as? Bool ?? false
+        dnsHijacking = json["dnsHijacking"] as? Bool ?? false
+        systemProxy = json["systemProxy"] as? Bool ?? false
+        port = json["port"] as? Int ?? 0
+        bypassDomain = json["bypassDomain"] as? [String] ?? []
+        // Passed through as is: the core picks its own default for an empty
+        // or unknown stack, as it does for Android.
+        stack = json["stack"] as? String ?? ""
+        routeAddress = json["routeAddress"] as? [String] ?? []
+        excludesAllRoutes = json["excludesAllRoutes"] as? Bool ?? false
+        let mtu = json["mtu"] as? Int ?? 0
+        self.mtu = mtu > 0 ? min(max(mtu, 1280), 65535) : FlClashShared.defaultMtu
+        congestionController = json["congestionController"] as? String ?? ""
+    }
+
+    var coreAddress: String {
+        var address = "\(FlClashShared.ipv4Address)/\(FlClashShared.ipv4Prefix)"
+        if ipv6 {
+            address += ",\(FlClashShared.ipv6Address)/\(FlClashShared.ipv6Prefix)"
+        }
+        return address
+    }
+
+    var coreDns: String {
+        if dnsHijacking {
+            return "0.0.0.0"
+        }
+        return ipv6 ? "\(FlClashShared.ipv4Dns),\(FlClashShared.ipv6Dns)" : FlClashShared.ipv4Dns
+    }
+
+    var coreOptions: String {
+        ["mtu": mtu, "congestion-controller": congestionController].jsonString ?? "{}"
+    }
+
+    /// An empty list routes the whole family, unless Flutter's exclusions left
+    /// nothing, as on Android.
+    private var usesDefaultRoutes: Bool {
+        routeAddress.isEmpty && !excludesAllRoutes
+    }
+
+    func networkSettings() -> NEPacketTunnelNetworkSettings {
+        let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
+        settings.mtu = NSNumber(value: mtu)
+
+        let ipv4 = NEIPv4Settings(
+            addresses: [FlClashShared.ipv4Address],
+            subnetMasks: [FlClashShared.ipv4Mask]
+        )
+        ipv4.includedRoutes = usesDefaultRoutes ? [NEIPv4Route.default()] : routes4()
+        settings.ipv4Settings = ipv4
+
+        if ipv6 {
+            let ipv6Settings = NEIPv6Settings(
+                addresses: [FlClashShared.ipv6Address],
+                networkPrefixLengths: [NSNumber(value: FlClashShared.ipv6Prefix)]
+            )
+            ipv6Settings.includedRoutes = usesDefaultRoutes ? [NEIPv6Route.default()] : routes6()
+            settings.ipv6Settings = ipv6Settings
+        }
+
+        let dns = NEDNSSettings(
+            servers: ipv6 ? [FlClashShared.ipv4Dns, FlClashShared.ipv6Dns] : [FlClashShared.ipv4Dns]
+        )
+        dns.matchDomains = [""]
+        settings.dnsSettings = dns
+
+        if systemProxy && port > 0 {
+            let proxy = NEProxySettings()
+            let server = NEProxyServer(address: "127.0.0.1", port: port)
+            proxy.httpEnabled = true
+            proxy.httpServer = server
+            proxy.httpsEnabled = true
+            proxy.httpsServer = server
+            proxy.exceptionList = bypassDomain
+            proxy.matchDomains = [""]
+            settings.proxySettings = proxy
+        }
+        return settings
+    }
+
+    private func routes4() -> [NEIPv4Route] {
+        routeAddress.compactMap { cidr in
+            guard let (address, prefix) = Self.split(cidr), !address.contains(":"), prefix <= 32 else {
+                return nil
+            }
+            return NEIPv4Route(destinationAddress: address, subnetMask: Self.mask4(prefix))
+        }
+    }
+
+    private func routes6() -> [NEIPv6Route] {
+        routeAddress.compactMap { cidr in
+            guard let (address, prefix) = Self.split(cidr), address.contains(":"), prefix <= 128 else {
+                return nil
+            }
+            return NEIPv6Route(destinationAddress: address, networkPrefixLength: NSNumber(value: prefix))
+        }
+    }
+
+    private static func split(_ cidr: String) -> (String, Int)? {
+        let parts = cidr.split(separator: "/")
+        guard parts.count == 2, let prefix = Int(parts[1]), prefix >= 0 else { return nil }
+        return (String(parts[0]), prefix)
+    }
+
+    private static func mask4(_ prefix: Int) -> String {
+        let mask: UInt32 = prefix == 0 ? 0 : ~UInt32(0) << (32 - prefix)
+        return [24, 16, 8, 0].map { String((mask >> $0) & 0xFF) }.joined(separator: ".")
+    }
+}
