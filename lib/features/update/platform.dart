@@ -54,6 +54,10 @@ Future<UpdatePlatform> resolveUpdatePlatform({required ExitApp exitApp}) async {
   final executable = Platform.resolvedExecutable;
   final arch = desktopArch(Abi.current());
   final archs = [?arch];
+  // An iOS build installs only through TestFlight or a sideloading tool.
+  if (Platform.isIOS) {
+    return const ManualUpdatePlatform();
+  }
   if (Platform.isAndroid) {
     final app = App();
     return AndroidUpdatePlatform(

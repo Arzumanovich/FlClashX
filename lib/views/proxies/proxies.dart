@@ -98,7 +98,7 @@ class _ProxiesViewState extends ConsumerState<ProxiesView> {
 
   Widget _pullToTest(Widget body) {
     final platform = widget.platform ?? SupportPlatform.currentPlatform;
-    if (widget.picker || platform != SupportPlatform.Android) {
+    if (widget.picker || !mobilePlatforms.contains(platform)) {
       return body;
     }
     final appLocalizations = context.appLocalizations;

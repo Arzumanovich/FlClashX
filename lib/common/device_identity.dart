@@ -95,6 +95,17 @@ class DeviceIdentity {
         info.model,
       );
     }
+    if (Platform.isIOS) {
+      final info = await _plugin.iosInfo;
+      // identifierForVendor stays put across launches and updates; it changes
+      // only when every app of this vendor is removed from the device.
+      return (
+        info.identifierForVendor,
+        'iOS',
+        info.systemVersion,
+        info.utsname.machine,
+      );
+    }
     if (Platform.isLinux) {
       final info = await _plugin.linuxInfo;
       return (

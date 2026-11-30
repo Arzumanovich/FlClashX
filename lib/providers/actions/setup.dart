@@ -893,10 +893,10 @@ class SetupAction extends _$SetupAction {
     return system.authorizeCore();
   }
 
-  /// Android drives its TUN through the VPN service; the core is never
-  /// elevated there, so nothing is asked and the core's own tun stays off.
+  /// Android and iOS drive their TUN through the VPN service; the core is
+  /// never elevated there, so nothing is asked and the core's own tun stays off.
   @protected
-  bool get coreNeedsAuthorization => !system.isAndroid;
+  bool get coreNeedsAuthorization => !system.isMobile;
 
   @visibleForTesting
   Future<bool> requestAdmin(bool enableTun) async {
@@ -1011,7 +1011,7 @@ class SetupAction extends _$SetupAction {
     _pushes++;
     globalState.lastConfigMd5 = null;
     globalState.lastConfigCounts = null;
-    if (system.isAndroid) {
+    if (system.isMobile) {
       await ref.read(vpnOptionsProvider.future);
       await preferences.saveShareState(ref.read(sharedStateProvider));
       await preferences.saveAppliedConfigMd5(null);
@@ -1055,7 +1055,7 @@ class SetupAction extends _$SetupAction {
         globalState.lastConfigCounts =
             realProfile?.counts ?? configCountsOf(const {});
         _appliedInputs = inputs;
-        if (system.isAndroid) {
+        if (system.isMobile) {
           await preferences.saveAppliedConfigMd5(yamlMd5);
         }
         if (profile?.id == ref.read(currentProfileIdProvider)) {

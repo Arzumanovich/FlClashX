@@ -44,6 +44,12 @@ class System {
 
   bool get isAndroid => Platform.isAndroid;
 
+  bool get isIOS => Platform.isIOS;
+
+  /// The platforms that run the Go core in-process behind a system VPN
+  /// service: Android's VpnService, iOS's packet tunnel provider.
+  bool get isMobile => isAndroid || isIOS;
+
   bool get isLinux => Platform.isLinux;
 
   bool get isTV => _isTV;

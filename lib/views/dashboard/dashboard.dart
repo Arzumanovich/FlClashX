@@ -196,7 +196,7 @@ class _MobileDashboard extends ConsumerWidget {
     final bottom = footed ? 12.0 : 16 + context.bottomInset;
     final pullable =
         !editing &&
-        platform == SupportPlatform.Android &&
+        mobilePlatforms.contains(platform) &&
         ref.watch(
           currentProfileProvider.select(
             (profile) => profile?.type == ProfileType.url,

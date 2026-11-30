@@ -190,4 +190,6 @@ class Service {
   }
 }
 
-Service? get service => system.isAndroid ? Service() : null;
+/// Android's VpnService and the iOS packet tunnel provider answer the same
+/// channels, so the service contract is shared.
+Service? get service => system.isMobile ? Service() : null;

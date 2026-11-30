@@ -88,7 +88,7 @@ class ThemeManager extends ConsumerWidget {
   const ThemeManager({super.key, required this.child});
 
   Widget _buildSystemUi(Widget child) {
-    if (!system.isAndroid) {
+    if (!system.isMobile) {
       return child;
     }
     return Consumer(
@@ -101,6 +101,8 @@ class ThemeManager extends ConsumerWidget {
           value: SystemUiOverlayStyle(
             statusBarColor: Colors.transparent,
             statusBarIconBrightness: iconBrightness,
+            // iOS reads the bar's background brightness, not the icons'.
+            statusBarBrightness: brightness,
             systemNavigationBarIconBrightness: iconBrightness,
             systemNavigationBarColor: Colors.transparent,
             systemNavigationBarDividerColor: Colors.transparent,

@@ -43,7 +43,11 @@ class AppPath {
 
   void _bind() {
     _dataDir = ResolveOnce(supportDirectory);
-    _downloadDir = ResolveOnce(downloadDirectory);
+    // An iOS app has no shared Downloads folder; saves go through the share
+    // sheet from the app's own directory.
+    _downloadDir = ResolveOnce(
+      system.isIOS ? () async => null : downloadDirectory,
+    );
     _tempDir = ResolveOnce(temporaryDirectory);
     cacheDirectory().then(cacheDir.complete);
   }
