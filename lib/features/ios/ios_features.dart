@@ -8,6 +8,7 @@ import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/providers.dart';
+import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/ui/ui.dart';
 import 'package:fl_clash/views/dashboard/widgets/current_outbound.dart'
     show serverFlagCode;
@@ -442,8 +443,8 @@ class _IosFeaturesManagerState extends ConsumerState<IosFeaturesManager>
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(
-                        Icons.lock_outline,
+                      GlyphIcon(
+                        AppGlyphs.lock,
                         size: 56,
                         color: context.colorScheme.primary,
                       ),
@@ -454,7 +455,7 @@ class _IosFeaturesManagerState extends ConsumerState<IosFeaturesManager>
                           'FlClashX заблокирован',
                           'FlClashX is locked',
                         ),
-                        style: Theme.of(context).textTheme.titleMedium,
+                        style: AppTextStyle.headline.of(context),
                       ),
                       const SizedBox(height: 16),
                       FilledButton(
