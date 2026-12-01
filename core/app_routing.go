@@ -53,6 +53,8 @@ type AppRoutingParams struct {
 	// between them exited, and programs from the same Store publisher's
 	// packages count as related (Windows only).
 	RelatedProcesses bool `json:"related-processes"`
+	// How often the process tracker looks, in seconds; 0 is the default.
+	TrackSeconds int `json:"track-seconds"`
 }
 
 type appRoute struct {
@@ -147,7 +149,7 @@ func handleSetAppRouting(params AppRoutingParams) bool {
 	appRouting.Unlock()
 	resetAppRoutingMatches()
 	installAppRoutingResolver(enabled)
-	setProcessTracking(enabled && params.RelatedProcesses)
+	setProcessTracking(enabled && params.RelatedProcesses, time.Duration(params.TrackSeconds)*time.Second)
 	return true
 }
 

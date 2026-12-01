@@ -8,6 +8,7 @@ import 'package:fl_clash/core/core.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/app_routing_features.dart';
+import 'package:fl_clash/providers/app_routing_names.dart';
 import 'package:fl_clash/providers/app_routing_rules.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/state.dart';
@@ -34,6 +35,8 @@ String _t(String ru, String en) =>
 
 const appRoutingHistoryKey = 'app_routing_history';
 const appRoutingSummaryKey = 'app_routing_summary';
+const appRoutingNoticesKey = 'app_routing_notices';
+const _maxNotices = 300;
 const _originalTimeZoneKey = 'app_routing_original_time_zone';
 const _maxHistory = 300;
 const _summaryDays = 7;
@@ -44,6 +47,16 @@ Future<List<AppRoutingCheck>> loadAppRoutingHistory() async {
   return [
     if (raw is List)
       for (final item in raw) ?AppRoutingCheck.fromJson(item),
+  ];
+}
+
+/// The notices shown, oldest first: {time, title, body}.
+Future<List<Map<String, Object?>>> loadAppRoutingNotices() async {
+  final raw = await preferences.getJsonValue(appRoutingNoticesKey);
+  return [
+    if (raw is List)
+      for (final item in raw)
+        if (item is Map) item.cast<String, Object?>(),
   ];
 }
 
@@ -92,7 +105,6 @@ class _AppRoutingManagerState extends ConsumerState<AppRoutingManager> {
   Timer? _tick;
   Timer? _slowTick;
   var _busy = false;
-  var _ticks = 0;
 
   Set<String> _runningApps = {};
   var _autoStarted = false;
@@ -107,12 +119,25 @@ class _AppRoutingManagerState extends ConsumerState<AppRoutingManager> {
   var _ownRunChange = false;
   DateTime? _lastSeenRunning;
   String? _lastNode;
+
+  /// A new node seen once; it counts as a change when the next look agrees.
+  String? _nodeCandidate;
+  DateTime? _lastWatch;
+  DateTime? _lastScan;
+  DateTime? _lastSummaryScan;
+  DateTime? _lastPing;
+  DateTime? _lastCheck;
+
+  /// A node change came while a check had run moments ago; it runs once the
+  /// pause is over.
+  var _checkPending = false;
+  var _slowBusy = false;
   var _failures = 0;
   DateTime? _lastAutoSelect;
-  DateTime? _lastScheduled;
   final _seenConnections = <String>{};
   final _noticedLeaks = <String>{};
   Map<String, Object?>? _summary;
+  DateTime? _lastSummarySave;
   var _summaryDirty = false;
   var _checking = false;
 
@@ -188,9 +213,23 @@ class _AppRoutingManagerState extends ConsumerState<AppRoutingManager> {
         }
       },
     );
-    _tick = Timer.periodic(const Duration(seconds: 3), (_) => _onTick());
+    ref.listenManual(
+      appRoutingFeaturesProvider.select(
+        (features) => features[AppRoutingFeature.timeZone],
+      ),
+      (prev, next) {
+        // Turned on while connected: follow the node now, not at the next
+        // check.
+        if (prev == false && next && _running && _routing) {
+          unawaited(runAppRoutingCheck());
+        }
+      },
+    );
+    // Each task keeps its own pace (AppRoutingFeatures); the ticks only look
+    // whether one is due.
+    _tick = Timer.periodic(const Duration(seconds: 1), (_) => _onTick());
     _slowTick = Timer.periodic(
-      const Duration(seconds: 30),
+      const Duration(seconds: 15),
       (_) => unawaited(_onSlowTick()),
     );
     unawaited(_startup());
@@ -208,6 +247,20 @@ class _AppRoutingManagerState extends ConsumerState<AppRoutingManager> {
 
   Future<void> _notify(String title, String body) async {
     try {
+      final notices = await loadAppRoutingNotices();
+      notices.add({
+        'time': DateTime.now().millisecondsSinceEpoch,
+        'title': title,
+        'body': body,
+      });
+      await preferences.saveJsonValue(
+        appRoutingNoticesKey,
+        notices.sublist(
+          (notices.length - _maxNotices).clamp(0, notices.length),
+        ),
+      );
+    } catch (_) {}
+    try {
       await notificationPort?.show(
         title: title,
         body: body,
@@ -215,6 +268,20 @@ class _AppRoutingManagerState extends ConsumerState<AppRoutingManager> {
       );
     } catch (_) {}
   }
+
+  /// The readable name of a chosen app, for the notices.
+  Future<String> _name(String path) async {
+    if (path.isEmpty) {
+      return path;
+    }
+    final infos = await ref.read(appProgramInfoProvider.notifier).ensure([
+      path,
+    ]);
+    return appDisplayName(path, infos[path]);
+  }
+
+  bool _due(DateTime? last, Duration every) =>
+      last == null || DateTime.now().difference(last) >= every;
 
   // --- Startup and the connection ---------------------------------------------
 
@@ -240,6 +307,7 @@ class _AppRoutingManagerState extends ConsumerState<AppRoutingManager> {
 
   Future<void> _onConnected() async {
     _lastNode = null;
+    _nodeCandidate = null;
     _failures = 0;
     // Let the config land and the TUN come up.
     await Future<void>.delayed(const Duration(seconds: 4));
@@ -249,7 +317,8 @@ class _AppRoutingManagerState extends ConsumerState<AppRoutingManager> {
     if (_on(AppRoutingFeature.killSwitchRestore)) {
       unawaited(_refreshKillSwitch(prompt: false));
     }
-    if (_on(AppRoutingFeature.autoSelectNode)) {
+    if (_on(AppRoutingFeature.autoSelectNode) &&
+        _on(AppRoutingFeature.nodePing)) {
       await _autoSelect();
     }
     if (_on(AppRoutingFeature.connectCheck) ||
@@ -280,26 +349,40 @@ class _AppRoutingManagerState extends ConsumerState<AppRoutingManager> {
       return;
     }
     _busy = true;
-    _ticks++;
     try {
       if (!_routing) {
         return;
       }
-      if (_on(AppRoutingFeature.autoConnect) ||
-          _on(AppRoutingFeature.launchNotice)) {
-        await _watchRunning();
+      final features = _features;
+      final watch = features[AppRoutingFeature.watchProcesses];
+      final watchEvery = Duration(seconds: features.watchSeconds);
+      if (watch && _due(_lastWatch, watchEvery)) {
+        _lastWatch = DateTime.now();
+        if (_on(AppRoutingFeature.autoConnect) ||
+            _on(AppRoutingFeature.launchNotice)) {
+          await _watchRunning();
+        }
+        if (_running &&
+            (_on(AppRoutingFeature.activeNode) ||
+                _on(AppRoutingFeature.restartOnNodeChange) ||
+                _on(AppRoutingFeature.failover) ||
+                _on(AppRoutingFeature.timeZone))) {
+          await _watchNode();
+        }
       }
-      if (_running &&
-          (_on(AppRoutingFeature.activeNode) ||
-              _on(AppRoutingFeature.restartOnNodeChange) ||
-              _on(AppRoutingFeature.failover) ||
-              _on(AppRoutingFeature.timeZone))) {
-        await _watchNode();
-      }
-      if (_running &&
-          _ticks.isEven &&
-          (_on(AppRoutingFeature.leakNotice) ||
-              _on(AppRoutingFeature.dailySummary))) {
+      final leaks =
+          watch &&
+          _on(AppRoutingFeature.leakNotice) &&
+          _due(_lastScan, watchEvery * 2);
+      final summary =
+          _on(AppRoutingFeature.dailySummary) &&
+          _due(_lastSummaryScan, Duration(seconds: features.summarySeconds));
+      if (_running && (leaks || summary)) {
+        final now = DateTime.now();
+        _lastScan = now;
+        if (summary) {
+          _lastSummaryScan = now;
+        }
         await _scanConnections();
       }
     } catch (error) {
@@ -318,7 +401,7 @@ class _AppRoutingManagerState extends ConsumerState<AppRoutingManager> {
     };
     if (_on(AppRoutingFeature.launchNotice)) {
       for (final app in apps.difference(_runningApps)) {
-        final name = p.basenameWithoutExtension(app);
+        final name = await _name(app);
         final node = ref.read(appRoutingRuntimeProvider).node;
         await _notify(
           name,
@@ -388,10 +471,23 @@ class _AppRoutingManagerState extends ConsumerState<AppRoutingManager> {
           (state) => state.copyWith(node: route.node, group: route.proxy),
         );
     final previous = _lastNode;
-    _lastNode = route.node;
-    if (previous != null && previous != route.node) {
-      await _onNodeChanged(previous, route.node);
+    if (previous == null) {
+      _lastNode = route.node;
+      return;
     }
+    if (previous == route.node) {
+      _nodeCandidate = null;
+      return;
+    }
+    // One look may catch a group mid-switch or a test connection; the change
+    // counts when the next look agrees.
+    if (_nodeCandidate != route.node) {
+      _nodeCandidate = route.node;
+      return;
+    }
+    _nodeCandidate = null;
+    _lastNode = route.node;
+    await _onNodeChanged(previous, route.node);
   }
 
   Future<void> _onNodeChanged(String from, String to) async {
@@ -402,10 +498,17 @@ class _AppRoutingManagerState extends ConsumerState<AppRoutingManager> {
     if (_on(AppRoutingFeature.connectCheck) ||
         _on(AppRoutingFeature.timeZone) ||
         _on(AppRoutingFeature.ipv6)) {
+      if (!_due(_lastCheck, _minCheckPause)) {
+        _checkPending = true;
+        return;
+      }
       await Future<void>.delayed(const Duration(seconds: 2));
       await runAppRoutingCheck(notifyProblems: true);
     }
   }
+
+  /// The shortest pause between two automatic checks.
+  static const _minCheckPause = Duration(minutes: 2);
 
   Future<void> _restartChosenApps(String node) async {
     final processes = await routedRunning();
@@ -425,12 +528,10 @@ class _AppRoutingManagerState extends ConsumerState<AppRoutingManager> {
       await launchProgram(path, country: country);
     }
     if (killed.isNotEmpty) {
+      final names = [for (final path in killed) await _name(path)].join(', ');
       await _notify(
         _t('Нода сменилась: $node', 'The node changed: $node'),
-        _t(
-          'Перезапущено: ${killed.map(p.basenameWithoutExtension).join(', ')}',
-          'Restarted: ${killed.map(p.basenameWithoutExtension).join(', ')}',
-        ),
+        _t('Перезапущено: $names', 'Restarted: $names'),
       );
     }
   }
@@ -475,9 +576,12 @@ class _AppRoutingManagerState extends ConsumerState<AppRoutingManager> {
       if (!_isChosenConnection(info, names)) {
         continue;
       }
-      final app = info.metadata.process.startsWith('@')
-          ? p.basename(info.metadata.processPath)
-          : info.metadata.process;
+      // FlClashX's own exit checks carry the gate's name and no program.
+      final path = info.metadata.processPath;
+      if (info.metadata.process.startsWith('@') && path.isEmpty) {
+        continue;
+      }
+      final app = path.isNotEmpty ? path : info.metadata.process;
       final host = info.metadata.host.isNotEmpty
           ? info.metadata.host
           : info.metadata.destinationIP;
@@ -515,11 +619,9 @@ class _AppRoutingManagerState extends ConsumerState<AppRoutingManager> {
       if (leak &&
           _on(AppRoutingFeature.leakNotice) &&
           _noticedLeaks.add('$app|$host')) {
+        final name = await _name(app);
         await _notify(
-          _t(
-            '${p.basenameWithoutExtension(app)}: мимо VPN',
-            '${p.basenameWithoutExtension(app)}: outside the VPN',
-          ),
+          _t('$name: мимо VPN', '$name: outside the VPN'),
           _t(
             '$host идёт напрямую по правилу ${info.rule} ${info.rulePayload}',
             '$host goes direct by the rule ${info.rule} ${info.rulePayload}',
@@ -529,7 +631,8 @@ class _AppRoutingManagerState extends ConsumerState<AppRoutingManager> {
     }
     // Forget connections that closed; the set would grow without end.
     _seenConnections.retainAll(live);
-    if (_summaryDirty && _ticks % 20 == 0) {
+    if (_summaryDirty && _due(_lastSummarySave, const Duration(minutes: 1))) {
+      _lastSummarySave = DateTime.now();
       await _saveSummary();
     }
   }
@@ -552,27 +655,42 @@ class _AppRoutingManagerState extends ConsumerState<AppRoutingManager> {
   // --- The slow tick: failover, node choice, the schedule -----------------------
 
   Future<void> _onSlowTick() async {
-    if (!mounted || !_running || !_routing) {
+    if (_slowBusy || !mounted || !_running || !_routing) {
       return;
     }
+    _slowBusy = true;
     try {
-      if (_on(AppRoutingFeature.failover)) {
+      final features = _features;
+      final ping = features[AppRoutingFeature.nodePing];
+      final pingEvery = Duration(minutes: features.pingMinutes);
+      if (ping &&
+          _on(AppRoutingFeature.failover) &&
+          _due(_lastPing, pingEvery)) {
+        _lastPing = DateTime.now();
         await _checkFailover();
       }
-      final now = DateTime.now();
-      if (_on(AppRoutingFeature.autoSelectNode) &&
-          now.difference(_lastAutoSelect ?? DateTime(0)) >
-              const Duration(minutes: 30)) {
+      final selectEvery = pingEvery < const Duration(minutes: 30)
+          ? const Duration(minutes: 30)
+          : pingEvery;
+      if (ping &&
+          _on(AppRoutingFeature.autoSelectNode) &&
+          _due(_lastAutoSelect, selectEvery)) {
         await _autoSelect();
       }
-      if (_on(AppRoutingFeature.scheduledCheck) &&
-          now.difference(_lastScheduled ?? DateTime(0)) >=
-              Duration(minutes: _features.scheduleMinutes)) {
-        _lastScheduled = now;
+      final check = _on(AppRoutingFeature.connectCheck);
+      if (check &&
+          features.checkMinutes > 0 &&
+          _due(_lastCheck, Duration(minutes: features.checkMinutes))) {
+        _checkPending = false;
+        await runAppRoutingCheck(notifyProblems: true);
+      } else if (_checkPending && _due(_lastCheck, _minCheckPause)) {
+        _checkPending = false;
         await runAppRoutingCheck(notifyProblems: true);
       }
     } catch (error) {
       commonPrint.log('app routing: $error', logLevel: LogLevel.warning);
+    } finally {
+      _slowBusy = false;
     }
   }
 
@@ -726,6 +844,7 @@ class _AppRoutingManagerState extends ConsumerState<AppRoutingManager> {
       return;
     }
     _checking = true;
+    _lastCheck = DateTime.now();
     try {
       final check = await _check(app);
       if (!mounted) {
@@ -735,7 +854,12 @@ class _AppRoutingManagerState extends ConsumerState<AppRoutingManager> {
           .read(appRoutingRuntimeProvider.notifier)
           .update((state) => state.copyWith(lastCheck: check));
       final history = await loadAppRoutingHistory();
-      history.add(check);
+      // The same result again extends the last entry: «с … по …, N раз».
+      if (history.isNotEmpty && history.last.sameAs(check)) {
+        history.last = history.last.repeatedAt(check.time);
+      } else {
+        history.add(check);
+      }
       await preferences.saveJsonValue(appRoutingHistoryKey, [
         for (final item in history.skip(
           (history.length - _maxHistory).clamp(0, history.length),
@@ -790,34 +914,40 @@ class _AppRoutingManagerState extends ConsumerState<AppRoutingManager> {
     }
     final locale = nodeLocaleOf(country);
     // The time zone first follows the node, then is checked.
+    String? zoneFailure;
     if (_on(AppRoutingFeature.timeZone) && locale != null) {
-      await _followTimeZone(locale.timeZone);
+      zoneFailure = await _followTimeZone(locale.timeZone);
+      if (zoneFailure != null) {
+        problems.add(
+          _t(
+            'Часовой пояс не сменился на «${locale.timeZone}»: $zoneFailure',
+            'The time zone did not change to "${locale.timeZone}": '
+                '$zoneFailure',
+          ),
+        );
+      }
     }
-    if (_on(AppRoutingFeature.connectCheck)) {
+    if (_on(AppRoutingFeature.connectCheck) && zoneFailure == null) {
       final zone = await systemTimeZone();
       if (zone != null && timeZoneFits(country, zone) == false) {
         problems.add(
-          _t(
-            'Часовой пояс «$zone» не страны ноды ($country)',
-            'The time zone "$zone" is not the node country\'s ($country)',
-          ),
-        );
-      }
-      final system = Platform.localeName.replaceAll('_', '-');
-      final region = system.split(RegExp('[-.]')).length > 1
-          ? system.split(RegExp('[-.]'))[1].toUpperCase()
-          : '';
-      if (!_on(AppRoutingFeature.language) &&
-          region.isNotEmpty &&
-          region != country.toUpperCase()) {
-        problems.add(
-          _t(
-            'Язык системы $system, страна ноды $country',
-            'The system language is $system, the node country $country',
-          ),
+          _on(AppRoutingFeature.timeZone)
+              ? _t(
+                  'Часовой пояс «$zone» не страны ноды ($country)',
+                  'The time zone "$zone" is not the node country\'s '
+                      '($country)',
+                )
+              : _t(
+                  'Часовой пояс «$zone» не страны ноды ($country); '
+                      'подмена пояса выключена',
+                  'The time zone "$zone" is not the node country\'s '
+                      '($country); following it is off',
+                ),
         );
       }
     }
+    // The language is not compared with the system's: sites see the app's
+    // own language, which --lang sets for the apps FlClashX starts.
     var stunIp = '';
     if (_on(AppRoutingFeature.connectCheck) ||
         _on(AppRoutingFeature.leakProtection)) {
@@ -899,16 +1029,36 @@ class _AppRoutingManagerState extends ConsumerState<AppRoutingManager> {
 
   // --- Time zone -----------------------------------------------------------------
 
-  Future<void> _followTimeZone(String zone) async {
+  /// Sets the node's zone; answers why it did not take, or null.
+  Future<String?> _followTimeZone(String zone) async {
     final current = await systemTimeZone();
-    if (current == null || current.toLowerCase() == zone.toLowerCase()) {
-      return;
+    if (current == null) {
+      return _t(
+        'не удалось прочитать пояс (tzutil)',
+        'cannot read it (tzutil)',
+      );
+    }
+    if (current.replaceFirst('_dstoff', '').toLowerCase() ==
+        zone.toLowerCase()) {
+      return null;
     }
     final saved = await preferences.getJsonValue(_originalTimeZoneKey);
     if (saved is! String || saved.isEmpty) {
       await preferences.saveJsonValue(_originalTimeZoneKey, current);
     }
-    await setSystemTimeZone(zone);
+    final failure = await setSystemTimeZone(zone);
+    if (failure == null) {
+      return null;
+    }
+    if (await systemTimeZoneAuto()) {
+      return _t(
+        'в Windows включено «Автоматически устанавливать часовой пояс», '
+            'оно возвращает пояс. Выключите его: Параметры → Время и язык',
+        'Windows sets the time zone automatically and puts it back. Turn '
+            'it off: Settings → Time & language',
+      );
+    }
+    return failure;
   }
 
   Future<void> _restoreTimeZone() async {
@@ -916,7 +1066,7 @@ class _AppRoutingManagerState extends ConsumerState<AppRoutingManager> {
     if (saved is! String || saved.isEmpty) {
       return;
     }
-    if (await setSystemTimeZone(saved)) {
+    if (await setSystemTimeZone(saved) == null) {
       await preferences.saveJsonValue(_originalTimeZoneKey, '');
     }
   }
@@ -1014,7 +1164,7 @@ class _AppRoutingManagerState extends ConsumerState<AppRoutingManager> {
         : null;
     if (await launchProgram(exe, country: country)) {
       await _notify(
-        p.basenameWithoutExtension(exe),
+        await _name(exe),
         _t('Запущено через VPN', 'Started through the VPN'),
       );
     }

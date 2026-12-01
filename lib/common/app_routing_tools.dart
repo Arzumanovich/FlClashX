@@ -144,13 +144,57 @@ Future<String?> systemTimeZone() async {
   }
 }
 
-Future<bool> setSystemTimeZone(String id) async {
+/// Sets the system time zone; answers null when it took, otherwise why not.
+Future<String?> setSystemTimeZone(String id) async {
   try {
     await _tool('setTimeZone', {'id': id});
-    return true;
+    return null;
   } catch (error) {
     commonPrint.log('set time zone $id: $error');
+    final text = '$error'.replaceFirst(RegExp(r'^\w*Exception:\s*'), '');
+    return text.isEmpty ? 'tzutil' : text;
+  }
+}
+
+/// Whether Windows sets the time zone by location, which takes back a zone
+/// set by hand.
+Future<bool> systemTimeZoneAuto() async {
+  try {
+    return await _tool('timeZoneAuto') == true;
+  } catch (_) {
     return false;
+  }
+}
+
+/// What a program says of itself in its version resource.
+class ProgramInfo {
+  const ProgramInfo({
+    this.description = '',
+    this.product = '',
+    this.company = '',
+  });
+
+  final String description;
+  final String product;
+  final String company;
+}
+
+/// The version resources of [paths]; a path without one is left out.
+Future<Map<String, ProgramInfo>> describePrograms(List<String> paths) async {
+  try {
+    final data = await _tool('describe', {'paths': paths});
+    return {
+      if (data is Map)
+        for (final entry in data.entries)
+          if (entry.value is Map)
+            '${entry.key}': ProgramInfo(
+              description: '${(entry.value as Map)['description'] ?? ''}',
+              product: '${(entry.value as Map)['product'] ?? ''}',
+              company: '${(entry.value as Map)['company'] ?? ''}',
+            ),
+    };
+  } catch (_) {
+    return const {};
   }
 }
 

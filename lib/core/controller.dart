@@ -324,7 +324,7 @@ class CoreController {
     Map<String, List<String>> appExceptions = const {},
     List<String> folders = const [],
     List<String> publishers = const [],
-    Map<String, bool> options = const {},
+    Map<String, Object> options = const {},
   }) => _interface.setAppRouting(
     enable: enable,
     apps: apps,

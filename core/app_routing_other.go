@@ -2,7 +2,10 @@
 
 package core
 
-import "errors"
+import (
+	"errors"
+	"time"
+)
 
 // Only Windows resolves a connection's process tree; elsewhere the gate
 // matches a chosen app by its own executable name. Android picks apps through
@@ -26,7 +29,11 @@ func handleApplyKillSwitch(killSwitchParams) bool { return false }
 
 func stableAppPath(string) string { return "" }
 
-func setProcessTracking(bool) {}
+func setProcessTracking(bool, time.Duration) {}
+
+func autoTimeZone() bool { return false }
+
+func describePrograms([]string) map[string]programInfo { return map[string]programInfo{} }
 
 func routedRunning() []map[string]any { return []map[string]any{} }
 

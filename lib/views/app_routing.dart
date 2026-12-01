@@ -12,9 +12,9 @@ import 'package:fl_clash/views/app_routing_settings.dart';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:fl_clash/common/app_routing_tools.dart' show programOf;
 import 'package:fl_clash/providers/app_routing_features.dart';
+import 'package:fl_clash/providers/app_routing_names.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:path/path.dart' show basenameWithoutExtension;
 
 /// Windows app routing: only the chosen applications, and every process they
 /// start, go through the proxy; everything else connects directly. The list
@@ -115,6 +115,8 @@ class AppRoutingView extends ConsumerWidget {
     );
     final apps = access.acceptList;
     final rules = ref.watch(appRoutingRulesProvider);
+    final infos = ref.watch(appProgramInfoProvider);
+    ref.read(appProgramInfoProvider.notifier).request(apps);
     return CommonScaffold(
       title: appRoutingTitle(context),
       iconActions: [
@@ -210,7 +212,7 @@ class AppRoutingView extends ConsumerWidget {
                           AppRoutingAppView(path: path),
                         ),
                         title: Text(
-                          basenameWithoutExtension(path),
+                          appDisplayName(path, infos[path]),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),

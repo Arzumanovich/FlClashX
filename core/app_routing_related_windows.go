@@ -3,6 +3,7 @@
 package core
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/metacubex/mihomo/log"
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 )
 
 // --- Stable paths ---------------------------------------------------------------
@@ -116,7 +118,7 @@ func relatedProcessesOn() bool {
 // marks every process a chosen app started, its children too, before their
 // parents go.
 
-const trackInterval = 2 * time.Second
+const defaultTrackInterval = 2 * time.Second
 
 type trackMark struct {
 	created time.Time
@@ -125,26 +127,35 @@ type trackMark struct {
 
 var tracker struct {
 	sync.Mutex
-	marks map[uint32]trackMark
-	stop  chan struct{}
+	marks    map[uint32]trackMark
+	stop     chan struct{}
+	interval time.Duration
 }
 
-func setProcessTracking(on bool) {
+// setProcessTracking starts, stops or re-paces the tracker; the app sets how
+// often it looks (the «Слежение за процессами» interval).
+func setProcessTracking(on bool, interval time.Duration) {
+	if interval <= 0 {
+		interval = defaultTrackInterval
+	}
 	tracker.Lock()
 	defer tracker.Unlock()
-	if on == (tracker.stop != nil) {
+	if on == (tracker.stop != nil) && (!on || interval == tracker.interval) {
 		return
 	}
-	if !on {
+	if tracker.stop != nil {
 		close(tracker.stop)
 		tracker.stop = nil
+	}
+	if !on {
 		tracker.marks = nil
 		return
 	}
 	stop := make(chan struct{})
 	tracker.stop = stop
+	tracker.interval = interval
 	go func() {
-		ticker := time.NewTicker(trackInterval)
+		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
 			trackOnce()
@@ -204,6 +215,11 @@ func trackOnce() {
 		}
 		if name, _, ok := matchAppPath(apps, process.info.path); ok {
 			marks[process.pid] = trackMark{created: process.info.created, app: name}
+			continue
+		}
+		// A browser or Explorer started from an app is the user's own, not
+		// the app's helper.
+		if isStandaloneProgram(process.info.path) {
 			continue
 		}
 		if parent, ok := marks[process.parent]; ok && !parent.created.After(process.info.created) {
@@ -456,8 +472,18 @@ func coreElevated() bool {
 // Windows keeps one time zone for the whole system. tzutil changes it with
 // the rights every user has (SeTimeZonePrivilege), no administrator needed.
 
+// tzutil is called by its full path: the Core runs inside the helper service,
+// whose PATH need not hold System32.
+func tzutil() string {
+	root := os.Getenv("SystemRoot")
+	if root == "" {
+		root = `C:\Windows`
+	}
+	return filepath.Join(root, "System32", "tzutil.exe")
+}
+
 func currentTimeZone() (string, error) {
-	output, err := hiddenCommand("tzutil.exe", "/g").Output()
+	output, err := hiddenCommand(tzutil(), "/g").Output()
 	if err != nil {
 		return "", err
 	}
@@ -466,16 +492,43 @@ func currentTimeZone() (string, error) {
 
 var timeZoneID = regexp.MustCompile(`^[A-Za-z0-9 ().+\-]+$`)
 
+// setTimeZone changes the zone and reads it back: tzutil may answer success
+// while Windows keeps the old one, and its own message tells why it failed.
 func setTimeZone(id string) error {
 	id = strings.TrimSpace(id)
 	if !timeZoneID.MatchString(id) {
 		return errBadTimeZone
 	}
-	if err := hiddenCommand("tzutil.exe", "/s", id).Run(); err != nil {
-		log.Warnln("[AppRouting] tzutil /s %q: %v", id, err)
+	output, err := hiddenCommand(tzutil(), "/s", id).CombinedOutput()
+	if err != nil {
+		message := strings.TrimSpace(string(output))
+		log.Warnln("[AppRouting] tzutil /s %q: %v %s", id, err, message)
+		if message != "" {
+			return fmt.Errorf("tzutil: %s", message)
+		}
+		return fmt.Errorf("tzutil: %w", err)
+	}
+	now, err := currentTimeZone()
+	if err != nil {
 		return err
 	}
+	// tzutil /g adds _dstoff when daylight saving is turned off.
+	if !strings.EqualFold(strings.TrimSuffix(now, "_dstoff"), id) {
+		return fmt.Errorf("Windows kept %q", now)
+	}
 	return nil
+}
+
+// autoTimeZone tells whether Windows sets the time zone by location
+// («Set time zone automatically»), which puts the old zone back.
+func autoTimeZone() bool {
+	key, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Services\tzautoupdate`, registry.QUERY_VALUE)
+	if err != nil {
+		return false
+	}
+	defer key.Close()
+	start, _, err := key.GetIntegerValue("Start")
+	return err == nil && start == 3
 }
 
 func hiddenCommand(name string, args ...string) *exec.Cmd {

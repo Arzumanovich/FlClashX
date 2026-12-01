@@ -84,6 +84,14 @@ func runAppRoutingTool(action string, raw json.RawMessage) (any, error) {
 		return coreElevated(), nil
 	case "timeZone":
 		return currentTimeZone()
+	case "timeZoneAuto":
+		return autoTimeZone(), nil
+	case "describe":
+		args, err := decodeToolArgs[appToolArgs](raw)
+		if err != nil {
+			return nil, err
+		}
+		return describePrograms(args.Paths), nil
 	case "setTimeZone":
 		args, err := decodeToolArgs[struct {
 			ID string `json:"id"`
@@ -151,15 +159,22 @@ func appRouteNow(app string) (*AppRouteNow, error) {
 	if proxy == nil {
 		return nil, errors.New("the route cannot be followed")
 	}
-	node := exitThrough(proxy, metadata)
-	if node == "" {
-		node = proxy.Name()
-	}
+	node := leafName(proxy, metadata)
 	return &AppRouteNow{
 		Proxy:  proxy.Name(),
 		Node:   node,
 		Direct: proxy.Type() == constant.Direct || node == "DIRECT",
 	}, nil
+}
+
+// leafName is the node a route ends at, by its name: groups unwrapped to the
+// member they pick now.
+func leafName(proxy constant.Proxy, metadata *constant.Metadata) string {
+	name := proxy.Name()
+	for hop := proxy.Unwrap(metadata, false); hop != nil; hop = hop.Unwrap(metadata, false) {
+		name = hop.Name()
+	}
+	return name
 }
 
 // --- STUN through the app's route -----------------------------------------------
@@ -360,3 +375,13 @@ var telemetryConditions = func() []string {
 }()
 
 var errBadTimeZone = errors.New("not a Windows time zone id")
+
+// --- What a program calls itself ------------------------------------------------
+
+// programInfo is a program's version resource: what Explorer shows as its
+// description, product and company. The app builds a readable name from it.
+type programInfo struct {
+	Description string `json:"description,omitempty"`
+	Product     string `json:"product,omitempty"`
+	Company     string `json:"company,omitempty"`
+}

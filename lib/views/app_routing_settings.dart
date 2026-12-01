@@ -1,3 +1,4 @@
+import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/providers/app_routing_features.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/ui/ui.dart';
@@ -66,42 +67,30 @@ class AppRoutingSettingsView extends ConsumerWidget {
                 ),
                 toggle(
                   AppRoutingFeature.connectCheck,
-                  t('Проверка при подключении', 'Check on connect'),
+                  t('Проверка выхода', 'Exit check'),
                   t(
-                    'IP, DNS, часовой пояс, язык и ответ STUN сверяются со '
-                        'страной ноды. Несовпадения приходят уведомлением.',
-                    'The IP, DNS, time zone, language and a STUN answer are '
-                        'compared with the node\'s country. Mismatches come '
-                        'as a notification.',
+                    'IP, DNS, часовой пояс и ответ STUN сверяются со страной '
+                        'ноды: при подключении, при смене ноды (не чаще раза '
+                        'в 2 мин) и с выбранной частотой. Несовпадения '
+                        'приходят уведомлением, одинаковые результаты '
+                        'склеиваются в истории.',
+                    'The IP, DNS, time zone and a STUN answer are compared '
+                        'with the node\'s country: on connect, on a node '
+                        'change (at most every 2 min) and as often as chosen. '
+                        'Mismatches come as a notification; the same result '
+                        'again extends the last history entry.',
                   ),
                 ),
-                toggle(
-                  AppRoutingFeature.scheduledCheck,
-                  t('Проверка выхода по расписанию', 'Scheduled exit check'),
-                  t(
-                    'Раз в ${features.scheduleMinutes} мин, пока VPN '
-                        'включён. Результаты пишутся в историю.',
-                    'Every ${features.scheduleMinutes} min while the VPN is '
-                        'on. Results go to the history.',
-                  ),
-                ),
-                if (features[AppRoutingFeature.scheduledCheck])
+                if (features[AppRoutingFeature.connectCheck])
                   ListItem.options(
-                    title: Text(t('Интервал', 'Interval')),
-                    options: const [15, 30, 60, 120, 240],
-                    value:
-                        [
-                          15,
-                          30,
-                          60,
-                          120,
-                          240,
-                        ].contains(features.scheduleMinutes)
-                        ? features.scheduleMinutes
-                        : 30,
-                    textBuilder: (value) => t('$value мин', '$value min'),
+                    title: Text(t('Частота проверки', 'How often')),
+                    options: appRoutingCheckChoices,
+                    value: features.checkMinutes,
+                    textBuilder: (value) => value == 0
+                        ? t('Только при подключении', 'On connect only')
+                        : t('Раз в $value мин', 'Every $value min'),
                     onChanged: (value) => notifier.update(
-                      (state) => state.copyWith(scheduleMinutes: value),
+                      (state) => state.copyWith(checkMinutes: value),
                     ),
                   ),
                 toggle(
@@ -114,11 +103,110 @@ class AppRoutingSettingsView extends ConsumerWidget {
                         'the VPN. No traffic counts; kept for 7 days.',
                   ),
                 ),
+                if (features[AppRoutingFeature.dailySummary])
+                  ListItem.options(
+                    title: Text(
+                      t('Как часто читать соединения', 'Read connections'),
+                    ),
+                    options: appRoutingSummaryChoices,
+                    value: features.summarySeconds,
+                    textBuilder: (value) =>
+                        t('Раз в $value с', 'Every $value s'),
+                    onChanged: (value) => notifier.update(
+                      (state) => state.copyWith(summarySeconds: value),
+                    ),
+                  ),
                 ListItem.open(
                   leading: const GlyphIcon(AppGlyphs.clock),
                   title: Text(t('История и сводка', 'History and summary')),
                   widget: const AppRoutingHistoryView(),
                 ),
+              ],
+            ),
+            generateSection(
+              title: t('Фоновые задачи', 'Background tasks'),
+              items: [
+                toggle(
+                  AppRoutingFeature.watchProcesses,
+                  t(
+                    'Слежение за процессами и соединениями',
+                    'Watch processes and connections',
+                  ),
+                  t(
+                    'Нужно для дочерних процессов, уведомлений о запуске и '
+                        '«мимо VPN», автовключения, перезапуска при смене '
+                        'ноды и активной ноды на главной.',
+                    'Needed for related processes, the launch and «outside '
+                        'the VPN» notices, connecting automatically, the '
+                        'restart on a node change and the active node.',
+                  ),
+                ),
+                if (features[AppRoutingFeature.watchProcesses])
+                  ListItem.options(
+                    title: Text(t('Как часто смотреть', 'How often')),
+                    options: appRoutingWatchChoices,
+                    value: features.watchSeconds,
+                    textBuilder: (value) =>
+                        t('Раз в $value с', 'Every $value s'),
+                    onChanged: (value) => notifier.update(
+                      (state) => state.copyWith(watchSeconds: value),
+                    ),
+                  ),
+                ListItem.toggle(
+                  title: Text(t('Пинг нод', 'Node ping')),
+                  subtitle: Text(
+                    features[AppRoutingFeature.nodePing]
+                        ? t(
+                            'Текущая нода измеряется для «Запасной ноды», все '
+                                'ноды группы — для автовыбора (не чаще раза в '
+                                '30 мин). Без них пинг ничего не делает.',
+                            'The current node is measured for the backup '
+                                'node, every node of the group for the '
+                                'automatic choice (at most every 30 min). '
+                                'Without them nothing is measured.',
+                          )
+                        : t(
+                            'Выключен: автовыбор ноды и запасная нода не '
+                                'работают.',
+                            'Off: the automatic node choice and the backup '
+                                'node do not work.',
+                          ),
+                  ),
+                  value: features[AppRoutingFeature.nodePing],
+                  onChanged: (value) async {
+                    if (!value &&
+                        (features[AppRoutingFeature.failover] ||
+                            features[AppRoutingFeature.autoSelectNode])) {
+                      final ok = await dialogs.showMessage(
+                        context: context,
+                        title: t('Выключить пинг нод?', 'Turn off node ping?'),
+                        message: TextSpan(
+                          text: t(
+                            'Автовыбор ноды и запасная нода перестанут '
+                                'работать, пока пинг выключен.',
+                            'The automatic node choice and the backup node '
+                                'stop working while the ping is off.',
+                          ),
+                        ),
+                      );
+                      if (ok != true) {
+                        return;
+                      }
+                    }
+                    notifier.set(AppRoutingFeature.nodePing, value);
+                  },
+                ),
+                if (features[AppRoutingFeature.nodePing])
+                  ListItem.options(
+                    title: Text(t('Как часто мерить ноду', 'Measure the node')),
+                    options: appRoutingPingChoices,
+                    value: features.pingMinutes,
+                    textBuilder: (value) =>
+                        t('Раз в $value мин', 'Every $value min'),
+                    onChanged: (value) => notifier.update(
+                      (state) => state.copyWith(pingMinutes: value),
+                    ),
+                  ),
               ],
             ),
             generateSection(
@@ -302,7 +390,7 @@ class AppRoutingSettingsView extends ConsumerWidget {
                   AppRoutingFeature.failover,
                   t('Запасная нода', 'Backup node'),
                   t(
-                    'Если нода дважды подряд не отвечает, группа '
+                    'Если нода дважды подряд не отвечает (замер с частотой «Пинга нод»), группа '
                         'переключается на самую быструю из отвечающих. '
                         'Kill switch держит блок, пока связи нет.',
                     'When the node fails twice in a row, its group switches '

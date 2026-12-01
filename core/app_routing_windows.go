@@ -126,7 +126,7 @@ const maxAncestry = 16
 func routedAncestor(apps []appRoute, pid uint32) (string, error) {
 	parents := processParents()
 	child, ok := processInfoOf(pid)
-	if !ok {
+	if !ok || isStandaloneProgram(child.path) {
 		return "", errNotAppRouted
 	}
 	visited := map[uint32]bool{pid: true}
@@ -145,9 +145,29 @@ func routedAncestor(apps []appRoute, pid uint32) (string, error) {
 		if name, _, ok := matchAppPath(apps, info.path); ok {
 			return name, nil
 		}
+		if isStandaloneProgram(info.path) {
+			break
+		}
 		pid, child = parent, info
 	}
 	return "", errNotAppRouted
+}
+
+// Programs an app starts through the shell rather than as its helpers: a
+// link opened from Telegram starts the browser as Telegram's child when it
+// was not running. They go their own way unless chosen themselves. WebView2
+// is not here: apps embed it as their own renderer.
+var standalonePrograms = map[string]bool{
+	"explorer.exe": true, "brave.exe": true, "chrome.exe": true,
+	"msedge.exe": true, "firefox.exe": true, "opera.exe": true,
+	"browser.exe": true, "vivaldi.exe": true, "iexplore.exe": true,
+	"librewolf.exe": true, "waterfox.exe": true, "thorium.exe": true,
+	"arc.exe": true, "floorp.exe": true, "zen.exe": true,
+	"chromium.exe": true, "yandex.exe": true,
+}
+
+func isStandaloneProgram(path string) bool {
+	return path != "" && standalonePrograms[strings.ToLower(filepath.Base(path))]
 }
 
 // helperFolder is the folder whose executables count as the app's own. An

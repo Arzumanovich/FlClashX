@@ -29,3 +29,12 @@ func TestAppRoutingRelatedStorePackage(t *testing.T) {
 		t.Error("a program outside WindowsApps counted as related")
 	}
 }
+
+func TestAppRoutingBrowsersAreNotHelpers(t *testing.T) {
+	if !isStandaloneProgram(`C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe`) {
+		t.Error("Brave counted as a helper")
+	}
+	if isStandaloneProgram(`C:\Program Files (x86)\Microsoft\EdgeWebView\Application\msedgewebview2.exe`) {
+		t.Error("WebView2 counted as a standalone program")
+	}
+}

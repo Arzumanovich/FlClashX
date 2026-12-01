@@ -92,7 +92,7 @@ mixin CoreInterface {
     Map<String, List<String>> appExceptions = const {},
     List<String> folders = const [],
     List<String> publishers = const [],
-    Map<String, bool> options = const {},
+    Map<String, Object> options = const {},
   });
 
   /// The extra Windows app routing tools (core/app_routing_tools.go): the
@@ -669,7 +669,7 @@ abstract class CoreHandlerInterface with CoreInterface {
     Map<String, List<String>> appExceptions = const {},
     List<String> folders = const [],
     List<String> publishers = const [],
-    Map<String, bool> options = const {},
+    Map<String, Object> options = const {},
   }) async {
     return await _invokeMethod<bool>(
           method: CoreMethod.setAppRouting,

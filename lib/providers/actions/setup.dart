@@ -123,7 +123,7 @@ class SetupAction extends _$SetupAction {
     });
   }
 
-  Map<String, bool> _appRoutingOptions() => appRoutingCoreOptions(
+  Map<String, Object> _appRoutingOptions() => appRoutingCoreOptions(
     ref.read(appRoutingFeaturesProvider),
     ref.read(appRoutingRuntimeProvider),
   );

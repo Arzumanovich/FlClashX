@@ -26,8 +26,14 @@ enum AppRoutingFeature {
   dragDrop(18, true),
   launchNotice(19, true),
   leakNotice(20, true),
-  scheduledCheck(21, false),
-  dailySummary(22, true);
+  dailySummary(22, true),
+
+  /// Measuring the nodes: the backup node and the automatic choice need it.
+  nodePing(24, true),
+
+  /// Watching the processes and connections: related processes, the
+  /// launch and «outside the VPN» notices, connecting automatically.
+  watchProcesses(25, true);
 
   const AppRoutingFeature(this.number, this.byDefault);
 
@@ -36,18 +42,42 @@ enum AppRoutingFeature {
   final bool byDefault;
 }
 
+/// The choices of the background tasks' frequency, the first the default
+/// where nothing else is said.
+const appRoutingCheckChoices = [0, 5, 15, 60];
+const appRoutingPingChoices = [1, 5, 15, 30];
+const appRoutingWatchChoices = [3, 10, 30];
+const appRoutingSummaryChoices = [10, 30, 60];
+
+int _choice(Object? value, List<int> choices, int fallback) =>
+    value is int && choices.contains(value) ? value : fallback;
+
 class AppRoutingFeatures {
   const AppRoutingFeatures({
     this.enabled = const {},
-    this.scheduleMinutes = 30,
+    this.checkMinutes = 15,
+    this.pingMinutes = 5,
+    this.watchSeconds = 10,
+    this.summarySeconds = 30,
     this.serviceUrls = const [],
   });
 
   /// Only the switches that differ from their default are kept.
   final Map<AppRoutingFeature, bool> enabled;
 
-  /// How often the scheduled exit check runs.
-  final int scheduleMinutes;
+  /// How often the exit check runs while the VPN is on; 0 is on connect and
+  /// on a node change only.
+  final int checkMinutes;
+
+  /// How often the node of the chosen apps is measured (the backup node);
+  /// the automatic choice measures every node at most every 30 minutes.
+  final int pingMinutes;
+
+  /// How often running processes and the node are looked at.
+  final int watchSeconds;
+
+  /// How often the connections are read for the daily summary.
+  final int summarySeconds;
 
   /// What the automatic node choice measures; empty means the chosen apps'
   /// usual services (appRoutingServiceUrls).
@@ -63,16 +93,25 @@ class AppRoutingFeatures {
             if (entry.key != feature) entry.key: entry.value,
           if (value != feature.byDefault) feature: value,
         },
-        scheduleMinutes: scheduleMinutes,
+        checkMinutes: checkMinutes,
+        pingMinutes: pingMinutes,
+        watchSeconds: watchSeconds,
+        summarySeconds: summarySeconds,
         serviceUrls: serviceUrls,
       );
 
   AppRoutingFeatures copyWith({
-    int? scheduleMinutes,
+    int? checkMinutes,
+    int? pingMinutes,
+    int? watchSeconds,
+    int? summarySeconds,
     List<String>? serviceUrls,
   }) => AppRoutingFeatures(
     enabled: enabled,
-    scheduleMinutes: scheduleMinutes ?? this.scheduleMinutes,
+    checkMinutes: checkMinutes ?? this.checkMinutes,
+    pingMinutes: pingMinutes ?? this.pingMinutes,
+    watchSeconds: watchSeconds ?? this.watchSeconds,
+    summarySeconds: summarySeconds ?? this.summarySeconds,
     serviceUrls: serviceUrls ?? this.serviceUrls,
   );
 
@@ -80,7 +119,10 @@ class AppRoutingFeatures {
     'enabled': {
       for (final entry in enabled.entries) entry.key.name: entry.value,
     },
-    'scheduleMinutes': scheduleMinutes,
+    'checkMinutes': checkMinutes,
+    'pingMinutes': pingMinutes,
+    'watchSeconds': watchSeconds,
+    'summarySeconds': summarySeconds,
     'serviceUrls': serviceUrls,
   };
 
@@ -89,7 +131,6 @@ class AppRoutingFeatures {
       return const AppRoutingFeatures();
     }
     final enabled = json['enabled'];
-    final minutes = json['scheduleMinutes'];
     final urls = json['serviceUrls'];
     return AppRoutingFeatures(
       enabled: {
@@ -97,7 +138,14 @@ class AppRoutingFeatures {
           for (final feature in AppRoutingFeature.values)
             if (enabled[feature.name] case final bool value) feature: value,
       },
-      scheduleMinutes: minutes is int && minutes >= 5 ? minutes : 30,
+      checkMinutes: _choice(json['checkMinutes'], appRoutingCheckChoices, 15),
+      pingMinutes: _choice(json['pingMinutes'], appRoutingPingChoices, 5),
+      watchSeconds: _choice(json['watchSeconds'], appRoutingWatchChoices, 10),
+      summarySeconds: _choice(
+        json['summarySeconds'],
+        appRoutingSummaryChoices,
+        30,
+      ),
       serviceUrls: [
         if (urls is List)
           for (final url in urls)
@@ -194,7 +242,7 @@ final appRoutingRuntimeProvider =
     );
 
 /// The Core's part of the features, as setAppRouting takes it.
-Map<String, bool> appRoutingCoreOptions(
+Map<String, Object> appRoutingCoreOptions(
   AppRoutingFeatures features,
   AppRoutingRuntime runtime,
 ) => {
@@ -202,7 +250,10 @@ Map<String, bool> appRoutingCoreOptions(
   'leak-protection': features[AppRoutingFeature.leakProtection],
   'block-ipv6': features[AppRoutingFeature.ipv6] && runtime.ipv6Unsupported,
   'block-telemetry': features[AppRoutingFeature.blockTelemetry],
-  'related-processes': features[AppRoutingFeature.relatedProcesses],
+  'related-processes':
+      features[AppRoutingFeature.relatedProcesses] &&
+      features[AppRoutingFeature.watchProcesses],
+  'track-seconds': features.watchSeconds,
 };
 
 /// One exit check: what the chosen apps' traffic looked like from outside.
@@ -217,9 +268,16 @@ class AppRoutingCheck {
     this.stunIp = '',
     this.problems = const [],
     this.error = '',
+    this.until,
+    this.count = 1,
   });
 
   final DateTime time;
+
+  /// The same result repeated: the last time it was seen and how many
+  /// checks gave it.
+  final DateTime? until;
+  final int count;
   final String app;
   final String node;
   final String ip;
@@ -233,6 +291,32 @@ class AppRoutingCheck {
 
   bool get ok => error.isEmpty && problems.isEmpty && ip.isNotEmpty;
 
+  /// Whether [other] says the same as this one, its time aside.
+  bool sameAs(AppRoutingCheck other) =>
+      other.app == app &&
+      other.node == node &&
+      other.ip == ip &&
+      other.country == country &&
+      other.directIp == directIp &&
+      other.stunIp == stunIp &&
+      other.error == error &&
+      other.problems.join('\n') == problems.join('\n');
+
+  /// This entry extended by a repeat at [at].
+  AppRoutingCheck repeatedAt(DateTime at) => AppRoutingCheck(
+    time: time,
+    app: app,
+    node: node,
+    ip: ip,
+    country: country,
+    directIp: directIp,
+    stunIp: stunIp,
+    problems: problems,
+    error: error,
+    until: at,
+    count: count + 1,
+  );
+
   Map<String, Object?> toJson() => {
     'time': time.millisecondsSinceEpoch,
     'app': app,
@@ -243,6 +327,8 @@ class AppRoutingCheck {
     'stunIp': stunIp,
     'problems': problems,
     'error': error,
+    if (until != null) 'until': until!.millisecondsSinceEpoch,
+    if (count > 1) 'count': count,
   };
 
   static AppRoutingCheck? fromJson(Object? json) {
@@ -269,6 +355,10 @@ class AppRoutingCheck {
             if (item is String) item,
       ],
       error: text('error'),
+      until: json['until'] is int
+          ? DateTime.fromMillisecondsSinceEpoch(json['until'] as int)
+          : null,
+      count: json['count'] is int ? json['count'] as int : 1,
     );
   }
 }

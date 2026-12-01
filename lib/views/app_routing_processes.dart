@@ -7,6 +7,8 @@ import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/ui/ui.dart';
 import 'package:fl_clash/views/app_routing.dart';
 import 'package:flutter/services.dart';
+import 'package:fl_clash/common/app_routing_tools.dart' show ProgramInfo;
+import 'package:fl_clash/providers/app_routing_names.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' show dirname;
 
@@ -47,7 +49,10 @@ class RunningExecutable {
   final List<String> remotes;
 
   /// The name a person knows the program by.
-  String get title => description.isNotEmpty ? description : name;
+  String get title => appDisplayName(
+    path.isNotEmpty ? path : name,
+    ProgramInfo(description: description, product: product, company: company),
+  );
 
   static RunningExecutable fromJson(Map<String, Object?> json) {
     String text(String key) => json[key]?.toString().trim() ?? '';

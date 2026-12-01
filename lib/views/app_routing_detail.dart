@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/core/core.dart';
+import 'package:fl_clash/providers/app_routing_names.dart';
 import 'package:fl_clash/providers/app_routing_rules.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
@@ -348,8 +348,13 @@ class _AppRoutingAppViewState extends ConsumerState<AppRoutingAppView> {
         .toSet();
     final folder = appRoutingFolderOf(widget.path);
     final candidates = _candidates;
+    final infos = ref.watch(appProgramInfoProvider);
+    ref.read(appProgramInfoProvider.notifier).request([
+      widget.path,
+      for (final match in _matches) match.path,
+    ]);
     return CommonScaffold(
-      title: p.basenameWithoutExtension(widget.path),
+      title: appDisplayName(widget.path, infos[widget.path]),
       body: AppBarClearance(
         child: ListView(
           padding: EdgeInsets.only(
@@ -400,7 +405,9 @@ class _AppRoutingAppViewState extends ConsumerState<AppRoutingAppView> {
                 else
                   for (final match in _matches)
                     ListItem(
-                      title: Text(p.basename(match.path)),
+                      title: Text(
+                        appDisplayName(match.path, infos[match.path]),
+                      ),
                       subtitle: Text(
                         '${_reasonText(match.reason)} · '
                         '${t('соединений', 'connections')}: '
