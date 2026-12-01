@@ -109,7 +109,7 @@ mixin CoreInterface {
 
   Future<List<Map<String, Object?>>> getRunningApps({bool signatures = false});
 
-  Future<bool> applyKillSwitch(List<String> programs);
+  Future<bool> applyKillSwitch(List<String> programs, {String? name});
 
   /// Where [app]'s traffic comes out, and the machine's own address
   /// (core/app_exit.go, AppExit).
@@ -741,10 +741,10 @@ abstract class CoreHandlerInterface with CoreInterface {
   }
 
   @override
-  Future<bool> applyKillSwitch(List<String> programs) async {
+  Future<bool> applyKillSwitch(List<String> programs, {String? name}) async {
     final result = await _invokeMethod<bool>(
       method: CoreMethod.applyKillSwitch,
-      arguments: {'programs': programs},
+      arguments: {'programs': programs, 'name': ?name},
       // The UAC prompt waits for the user.
       timeout: const Duration(minutes: 5),
     );

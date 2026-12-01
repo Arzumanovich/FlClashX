@@ -243,8 +243,32 @@ const preDesktop = DesktopIdentity(
 
 const _preWindowsAppId = '3B6E2F0A-9C41-4D57-8A2E-7F1D5C0B9E63';
 
+/// This fork's Windows pre-release: FlClashX WMA, installed beside Pre with
+/// its own name, helper service, data, firewall rules and Explorer entry.
+const wmaDesktop = DesktopIdentity(
+  pre: true,
+  executable: 'FlClashXWMA',
+  helper: 'FlClashXWMAHelperService',
+  displayName: '$_appName WMA',
+  bundleId: '$_bundleId.wma',
+  packageName: 'flclashx-wma',
+  installDir: 'FlClashXWMA',
+  helperUnit: 'flclashx-pre-helper',
+  windowsDataDir: r'com.follow\clashx.wma',
+);
+
+const _wmaWindowsAppId = '4ACD05A2-50E0-4BA7-B6EE-0236BEDB970C';
+
 DesktopIdentity desktopIdentityOf(String env) =>
     env == 'pre' ? preDesktop : stableDesktop;
+
+/// Windows builds the pre channel as WMA.
+DesktopIdentity windowsIdentityOf(String env) =>
+    env == 'pre' ? wmaDesktop : stableDesktop;
+
+/// The marker the runner's ProductName carries (windows/runner/Runner.rc).
+String windowsChannelMarker(DesktopIdentity identity) =>
+    identity == wmaDesktop ? 'clashx.wma' : 'clashx.pre';
 
 Map<String, String> desktopBuildEnvironment(String env) => {
   'FLCLASHX_CHANNEL': env,
@@ -632,7 +656,7 @@ Future<void> _packageWindows(
   Set<String> targets, {
   required String env,
 }) async {
-  final identity = desktopIdentityOf(env);
+  final identity = windowsIdentityOf(env);
   await build.mustRun('flutter', [
     'build',
     'windows',
@@ -650,7 +674,10 @@ Future<void> _packageWindows(
   );
   var bundle = built;
   if (identity.pre) {
-    requireChannelMarker(p.join(built, '$_appName.exe'), utf16le('clashx.pre'));
+    requireChannelMarker(
+      p.join(built, '$_appName.exe'),
+      utf16le(windowsChannelMarker(identity)),
+    );
     bundle = p.join(build.rootDir, 'build', 'windows', winArch, 'pre_bundle');
     if (Directory(bundle).existsSync()) {
       Directory(bundle).deleteSync(recursive: true);
@@ -745,7 +772,11 @@ String renderInnoSetup(
   if (languages.isEmpty) languages.add(_innoLanguages['en']!);
   final iconFile = (config['setup_icon_file'] as String?) ?? '';
   final values = {
-    'APP_ID': identity.pre ? _preWindowsAppId : config['app_id'] as String,
+    'APP_ID': identity == wmaDesktop
+        ? _wmaWindowsAppId
+        : identity.pre
+        ? _preWindowsAppId
+        : config['app_id'] as String,
     'APP_VERSION': version,
     'DISPLAY_NAME': displayName,
     'PUBLISHER_NAME': (config['publisher'] ?? '') as String,
@@ -765,6 +796,12 @@ String renderInnoSetup(
     'HELPER_SERVICE': identity.helper,
     'USER_DATA_DIR': identity.windowsDataDir,
     'ADOPT_LEGACY': identity.pre ? 'False' : 'True',
+    'KILL_SWITCH_RULE': identity == wmaDesktop
+        ? '$_appName WMA kill switch'
+        : '$_appName kill switch',
+    'MENU_VERB': identity == wmaDesktop
+        ? 'FlClashXWMARunViaVpn'
+        : 'FlClashXRunViaVpn',
     'LANGUAGES': languages.join('\n'),
     'RUN_FLAGS': privileges == 'admin' ? 'runascurrentuser' : '',
     'CLEAR_PROXY_SCRIPT': p.join(

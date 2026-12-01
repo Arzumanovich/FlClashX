@@ -57,7 +57,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(1280, 720);
 #ifdef FLCLASHX_PRE
-  constexpr wchar_t kTitle[] = L"FlClashX Pre";
+  constexpr wchar_t kTitle[] = L"FlClashX WMA";
 #else
   constexpr wchar_t kTitle[] = L"FlClashX";
 #endif

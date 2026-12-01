@@ -125,7 +125,15 @@ class _StableImportScreenState extends State<StableImportScreen> {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    appLocalizations.stableImportTip,
+                    isWmaApp
+                        ? (Localizations.localeOf(context).languageCode == 'ru'
+                              ? 'FlClashX WMA пока не смог забрать профили и '
+                                    'настройки FlClashX Pre. Если FlClashX Pre '
+                                    'запущен, закройте его и повторите.'
+                              : 'FlClashX WMA could not take FlClashX Pre\'s '
+                                    'profiles and settings yet. If FlClashX Pre '
+                                    'is running, quit it and retry.')
+                        : appLocalizations.stableImportTip,
                     style: AppTextStyle.body
                         .of(context)
                         .copyWith(color: colorScheme.onSurfaceVariant),

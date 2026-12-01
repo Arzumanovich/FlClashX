@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:fl_clash/common/app_routing_tools.dart' as tools;
+import 'package:fl_clash/common/desktop_channel.dart';
 import 'package:fl_clash/core/core.dart';
 import 'package:fl_clash/providers/app_routing_rules.dart';
 
@@ -13,14 +14,18 @@ import 'package:fl_clash/providers/app_routing_rules.dart';
 /// The Core writes the rules with netsh (core/app_routing_scan_windows.go):
 /// an elevated hidden PowerShell with an encoded command, as before, is what
 /// antiviruses flag as a trojan.
-const killSwitchRuleName = 'FlClashX kill switch';
+/// WMA keeps rules of its own, so Pre's uninstaller, which deletes its rules
+/// by name, leaves them.
+final killSwitchRuleName = isWmaApp
+    ? 'FlClashX WMA kill switch'
+    : 'FlClashX kill switch';
 
 /// Writes the rules for [programs] (full executable paths), replacing any
 /// earlier ones; with none, only removes them. False when the prompt was
 /// declined or netsh failed.
 Future<bool> applyKillSwitch(List<String> programs) async {
   try {
-    return await coreController.applyKillSwitch([
+    return await coreController.applyKillSwitch(name: killSwitchRuleName, [
       for (final program in programs)
         if (program.contains(r'\') && File(program).existsSync()) program,
     ]);

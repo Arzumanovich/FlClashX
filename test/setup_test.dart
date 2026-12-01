@@ -374,6 +374,27 @@ hooks:
         );
       });
 
+      test('Windows builds the pre channel as WMA, beside Pre', () {
+        expect(setup.windowsIdentityOf('pre'), setup.wmaDesktop);
+        expect(setup.windowsChannelMarker(setup.wmaDesktop), 'clashx.wma');
+        final wma = render(setup.wmaDesktop);
+        final pre = render(setup.preDesktop);
+        String id(String script) =>
+            RegExp(r'AppId=(\S+)').firstMatch(script)![1]!;
+        expect(id(wma), isNot(id(pre)));
+        expect(wma, contains(r'DefaultDirName={autopf}\FlClashX WMA'));
+        expect(wma, contains("HelperService = 'FlClashXWMAHelperService';"));
+        expect(wma, contains("KillProcess('FlClashXWMA.exe');"));
+        expect(wma, contains(r'{userappdata}\com.follow\clashx.wma'));
+        expect(wma, contains('name="FlClashX WMA kill switch"'));
+        expect(wma, contains(r'shell\FlClashXWMARunViaVpn'));
+        expect(pre, contains('name="FlClashX kill switch"'));
+        expect(
+          RegExp(r'\{\{([A-Z_]+)\}\}').allMatches(wma).map((m) => m[1]),
+          everyElement('NAME'),
+        );
+      });
+
       test('leaves the stable installer as it was', () {
         final stable = render(setup.stableDesktop);
         expect(stable, contains('AppId=D915C0D1-2F5B-4676-97D5-6D55F3EF45A4'));

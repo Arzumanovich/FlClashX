@@ -166,9 +166,14 @@ StableSource desktopSource({
   lock: () => lockStableHome(stableHome),
 );
 
+/// Where a first start takes its data from: Pre takes the stable app's,
+/// WMA takes Pre's (com.follow\clashx.wma ← com.follow\clashx.pre).
 @visibleForTesting
 String? stableHomeOf(String home) {
   final name = basename(home);
+  if (name.endsWith('.wma')) {
+    return join(dirname(home), '${name.substring(0, name.length - 4)}.pre');
+  }
   if (!name.endsWith('.pre')) {
     return null;
   }
@@ -190,6 +195,17 @@ Future<void> copyPreferencesFile({
   for (final key in runtimePreferenceKeys) {
     preferences.remove('flutter.$key');
   }
+  // The firewall rules of the kill switch belong to the app that wrote them
+  // (their name differs between Pre and WMA): the copy writes its own.
+  final rules = preferences['flutter.$appRoutingRulesKey'];
+  if (rules is String) {
+    try {
+      final decoded = Map<String, Object?>.from(json.decode(rules) as Map)
+        ..remove('killSwitchApplied');
+      preferences['flutter.$appRoutingRulesKey'] = json.encode(decoded);
+    } catch (_) {}
+  }
+  preferences.remove('flutter.app_routing_original_time_zone');
   await File(to).writeAsString(json.encode(preferences));
 }
 

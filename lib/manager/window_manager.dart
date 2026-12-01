@@ -405,7 +405,11 @@ class _WindowHeaderState extends ConsumerState<WindowHeader> {
       height: kHeaderHeight,
       onDragStart: desktopWindow.startDragging,
       onDoubleTap: caption.toggleMaximized,
-      title: system.isMacOS ? const Text(appName) : null,
+      title: system.isMacOS
+          ? const Text(appName)
+          : isWmaApp
+          ? const _BuildLabel('WMA')
+          : null,
       actions: system.isMacOS
           ? null
           : WindowHeaderActions(
@@ -584,6 +588,35 @@ class WindowHeaderActions extends StatelessWidget {
           ],
         );
       },
+    );
+  }
+}
+
+/// The build's name in the middle of the header, clear of the window
+/// buttons; clicks go through it to the header.
+class _BuildLabel extends StatelessWidget {
+  const _BuildLabel(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        color: colors.primaryContainer,
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+          letterSpacing: 1,
+          color: colors.onPrimaryContainer,
+        ),
+      ),
     );
   }
 }

@@ -364,6 +364,37 @@ void main() {
       expect(stableHomeOf(join('share', 'com.follow.clashx')), isNull);
     });
 
+    test('WMA takes what Pre has, but not its kill switch record', () async {
+      expect(
+        stableHomeOf(join('data', 'com.follow', 'clashx.wma')),
+        join('data', 'com.follow', 'clashx.pre'),
+      );
+      final dir = await Directory.systemTemp.createTemp('wma-import');
+      addTearDown(() => dir.delete(recursive: true));
+      final from = File(join(dir.path, 'from.json'));
+      await from.writeAsString(
+        json.encode({
+          'flutter.app_routing_rules': json.encode({
+            'killSwitch': true,
+            'killSwitchApplied': [r'C:\a.exe'],
+          }),
+          'flutter.app_routing_original_time_zone': 'Russian Standard Time',
+          'flutter.other': 1,
+        }),
+      );
+      final to = join(dir.path, 'to.json');
+      await copyPreferencesFile(from: from.path, to: to);
+      final copied = json.decode(await File(to).readAsString()) as Map;
+      final rules = json.decode(copied['flutter.app_routing_rules']) as Map;
+      expect(rules['killSwitch'], isTrue);
+      expect(rules.containsKey('killSwitchApplied'), isFalse);
+      expect(
+        copied.containsKey('flutter.app_routing_original_time_zone'),
+        isFalse,
+      );
+      expect(copied['flutter.other'], 1);
+    });
+
     test(
       'copies the store and its settings file without runtime records',
       () async {

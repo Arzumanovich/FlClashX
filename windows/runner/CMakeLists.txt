@@ -30,7 +30,8 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_BUILD=${FLUTT
 # Disable Windows macros that collide with C++ standard library functions.
 target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 
-# setup.dart sets this for a pre-release, whose ProductName gives it data of its own.
+# setup.dart sets this for a pre-release, built on Windows as FlClashX WMA: its
+# ProductName (clashx.wma) gives it data of its own, beside Pre.
 if("$ENV{FLCLASHX_CHANNEL}" STREQUAL "pre")
   target_compile_definitions(${BINARY_NAME} PRIVATE "FLCLASHX_PRE")
 endif()

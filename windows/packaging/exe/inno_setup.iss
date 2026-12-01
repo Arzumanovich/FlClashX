@@ -282,9 +282,9 @@ begin
       RunHidden('sc.exe', 'delete "' + HelperService + '"');
       // App routing's kill switch lives in the firewall and outlives the
       // app on purpose; with the app gone it would only cut programs off.
-      RunHidden('netsh.exe', 'advfirewall firewall delete rule name="FlClashX kill switch"');
-      RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\exefile\shell\FlClashXRunViaVpn');
-      RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\lnkfile\shell\FlClashXRunViaVpn');
+      RunHidden('netsh.exe', 'advfirewall firewall delete rule name="{{KILL_SWITCH_RULE}}"');
+      RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\exefile\shell\{{MENU_VERB}}');
+      RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\lnkfile\shell\{{MENU_VERB}}');
     end;
     usPostUninstall:
     begin

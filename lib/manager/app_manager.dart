@@ -162,7 +162,9 @@ class AppEnvManager extends ConsumerWidget {
     if (safeMode) {
       return 'SAFE MODE';
     }
-    if (!globalState.isPre) {
+    // WMA names itself in the window header instead: the corner ribbon
+    // covered the close button.
+    if (!globalState.isPre || isWmaApp) {
       return null;
     }
     return kDebugMode ? 'DEBUG' : globalState.appEnv.toUpperCase();

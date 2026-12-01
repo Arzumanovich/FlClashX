@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:fl_clash/common/app_routing_locale.dart';
+import 'package:fl_clash/common/desktop_channel.dart';
 import 'package:fl_clash/core/core.dart';
 import 'package:path/path.dart' as p;
 import 'package:win32_registry/win32_registry.dart';
@@ -366,7 +367,9 @@ String? programOf(String path) {
 /// The link the Explorer entry opens FlClashX with.
 const runViaVpnHost = 'run-via-vpn';
 
-const _menuVerb = 'FlClashXRunViaVpn';
+/// WMA's entry has a name of its own: Pre's uninstaller deletes its own by
+/// name.
+final _menuVerb = isWmaApp ? 'FlClashXWMARunViaVpn' : 'FlClashXRunViaVpn';
 const _menuClasses = ['exefile', 'lnkfile'];
 
 /// Adds or removes «Run through VPN» on .exe files and shortcuts, for this

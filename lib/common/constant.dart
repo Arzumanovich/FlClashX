@@ -10,8 +10,12 @@ import 'package:fl_clash/models/models.dart';
 import 'package:material_ui/material_ui.dart';
 
 const appName = 'FlClashX';
-final appHelperService = helperServiceFor(pre: isPreDesktopApp);
-final appSystemName = isPreDesktopApp ? '$appName Pre' : appName;
+final appHelperService = helperServiceFor(pre: isPreDesktopApp, wma: isWmaApp);
+final appSystemName = isWmaApp
+    ? '$appName WMA'
+    : isPreDesktopApp
+    ? '$appName Pre'
+    : appName;
 const coreManifestName = 'manifest.json';
 const browserUa =
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';

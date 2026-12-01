@@ -351,8 +351,8 @@ class CoreController {
     bool signatures = false,
   }) => _interface.getRunningApps(signatures: signatures);
 
-  Future<bool> applyKillSwitch(List<String> programs) =>
-      _interface.applyKillSwitch(programs);
+  Future<bool> applyKillSwitch(List<String> programs, {String? name}) =>
+      _interface.applyKillSwitch(programs, name: name);
 
   Future<Delay?> getDelay(
     String url,

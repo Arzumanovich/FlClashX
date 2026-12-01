@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"regexp"
 	"sort"
 	"strings"
 	"syscall"
@@ -335,16 +336,24 @@ const (
 
 type killSwitchParams struct {
 	Programs []string `json:"programs"`
+	// The rules' name: each install keeps its own (FlClashX WMA beside Pre).
+	Name string `json:"name"`
 }
+
+var killSwitchName = regexp.MustCompile(`^[A-Za-z0-9 .\-]{1,64}$`)
 
 // handleApplyKillSwitch replaces the kill switch's firewall rules with one
 // per program (full executable paths); with none it only removes them. An
 // unelevated Core asks for administrator rights once.
 func handleApplyKillSwitch(params killSwitchParams) bool {
+	ruleName := killSwitchRuleName
+	if killSwitchName.MatchString(params.Name) {
+		ruleName = params.Name
+	}
 	lines := []string{
 		"@echo off",
 		"chcp 65001 >nul",
-		`netsh advfirewall firewall delete rule name="` + killSwitchRuleName + `" >nul 2>&1`,
+		`netsh advfirewall firewall delete rule name="` + ruleName + `" >nul 2>&1`,
 	}
 	for _, program := range params.Programs {
 		if !strings.Contains(program, `\`) || strings.ContainsAny(program, "\"\r\n") {
@@ -355,7 +364,7 @@ func handleApplyKillSwitch(params killSwitchParams) bool {
 		}
 		// A batch file expands %; doubled, it stays literal.
 		quoted := strings.ReplaceAll(program, "%", "%%")
-		lines = append(lines, `netsh advfirewall firewall add rule name="`+killSwitchRuleName+
+		lines = append(lines, `netsh advfirewall firewall add rule name="`+ruleName+
 			`" dir=out action=block enable=yes profile=any program="`+quoted+
 			`" localip=`+killSwitchLocal+` remoteip=`+killSwitchRemote+` >nul || exit /b 1`)
 	}
