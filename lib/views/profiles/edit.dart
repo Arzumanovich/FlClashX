@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/features/form/form.dart';
+import 'package:fl_clash/features/ios/ios_features.dart';
 import 'package:fl_clash/l10n/l10n.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/pages/editor.dart';
@@ -530,6 +531,20 @@ class _ProfileUrlField extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final appLocalizations = context.appLocalizations;
+    if (iosSecretsHidden) {
+      return FormRow(
+        title: appLocalizations.url,
+        invalid: invalid,
+        trailing: FormRowSecretTextField(
+          controller: controller,
+          hintText: appLocalizations.required,
+          textInputAction: TextInputAction.next,
+          inputFormatters: TextInputLimits.limit(TextInputLimits.url),
+          onChanged: onChanged,
+          beforeReveal: iosAuthorizeSecret,
+        ),
+      );
+    }
     return FormRow(
       title: appLocalizations.url,
       invalid: invalid,
@@ -558,6 +573,7 @@ class _AgeSecretKeyField extends StatelessWidget {
       title: appLocalizations.ageSecretKey,
       trailing: FormRowSecretTextField(
         controller: controller,
+        beforeReveal: iosSecretsHidden ? iosAuthorizeSecret : null,
         hintText: appLocalizations.optional,
         textInputAction: TextInputAction.next,
       ),

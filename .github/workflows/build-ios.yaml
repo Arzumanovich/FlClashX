@@ -34,6 +34,9 @@ env:
   FLUTTER_VERSION: '3.50.0'
   GO_VERSION: '1.27.1'
   FLCLASH_BUNDLE_ID: ${{ inputs.bundle_id || 'com.follow.clashx' }}
+  # The widget extension (lock screen widget, Live Activity, Control Center
+  # buttons). Unsigned, it needs no App ID of its own.
+  FLCLASH_WIDGETS: '1'
 
 jobs:
   ios:

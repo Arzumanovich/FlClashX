@@ -127,6 +127,7 @@ func loadConfig(path string) (*config.Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	applyDeviceGuard(raw)
 	captureProfileExtras(raw)
 	cfg, err := config.ParseRawConfig(raw)
 	if err != nil {
