@@ -75,6 +75,11 @@ EOF
 
 plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$app/Info.plist"; }
 test "$(plist CFBundleIdentifier)" = "$FLCLASH_BUNDLE_ID"
+# The extension's Info.plist does not follow --build-number; App Store
+# Connect wants its versions equal to the app's.
+for key in CFBundleShortVersionString CFBundleVersion; do
+  /usr/libexec/PlistBuddy -c "Set :$key $(plist $key)" "$ext/Info.plist"
+done
 for fw in "$app"/Frameworks/*.framework "$app"/Frameworks/*.dylib; do
   [ -e "$fw" ] && codesign -f -s - "$fw"
 done
@@ -137,4 +142,4 @@ fi
 xcodebuild -exportArchive -archivePath "$archive" -exportPath "$work/out" \
   -exportOptionsPlist "$work/export.plist" ${auth[@]+"${auth[@]}"}
 
-ls -la "$work/out"
+ls -la "$work/out" 2>/dev/null || true
