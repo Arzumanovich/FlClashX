@@ -9,6 +9,7 @@ import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/views/about.dart';
 import 'package:fl_clash/views/access.dart';
 import 'package:fl_clash/views/app_routing.dart';
+import 'package:fl_clash/views/app_routing_settings.dart';
 import 'package:fl_clash/views/backup_and_restore.dart';
 import 'package:fl_clash/views/config/general.dart';
 import 'package:fl_clash/views/hotkey.dart';
@@ -68,6 +69,7 @@ class _ToolViewState extends ConsumerState<ToolsView> {
         if (system.isDesktop) const _HotkeyItem(),
         if (system.isAndroid) const _AccessItem(),
         if (system.isWindows) const _AppRoutingItem(),
+        if (system.isWindows) const _AppRoutingSettingsItem(),
         const _AdvancedConfigItem(),
         const _CustomResourcesItem(),
         const _GeneralItem(),
@@ -241,9 +243,33 @@ class _AppRoutingItem extends StatelessWidget {
     return ListItem.open(
       leading: const GlyphIcon(AppGlyphs.appsList),
       title: Text(
-        AppRoutingView.text(context, 'Приложения через VPN', 'Apps through VPN'),
+        AppRoutingView.text(
+          context,
+          'Приложения через VPN',
+          'Apps through VPN',
+        ),
       ),
       widget: const AppRoutingView(),
+    );
+  }
+}
+
+class _AppRoutingSettingsItem extends StatelessWidget {
+  const _AppRoutingSettingsItem();
+
+  @override
+  Widget build(BuildContext context) {
+    return ListItem.open(
+      leading: const GlyphIcon(AppGlyphs.sliders),
+      title: Text(AppRoutingSettingsView.title(context)),
+      subtitle: Text(
+        AppRoutingView.text(
+          context,
+          'Приложения через VPN: проверки, защита, автоматизация',
+          'Apps through VPN: checks, protection, automation',
+        ),
+      ),
+      widget: const AppRoutingSettingsView(),
     );
   }
 }

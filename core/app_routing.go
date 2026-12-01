@@ -36,6 +36,23 @@ type AppRoutingParams struct {
 	// Every program whose publisher (its file's company) contains one of
 	// these counts as chosen; Windows only.
 	Publishers []string `json:"publishers"`
+
+	// The Core's own checks (the status panel's IP, service checks) follow
+	// the chosen apps' route instead of going DIRECT under the gate.
+	ProbeThroughVPN bool `json:"probe-through-vpn"`
+	// The chosen apps' UDP never takes an exception's DIRECT, and public DNS
+	// over HTTPS endpoints are refused, so the apps fall back to the system
+	// resolver, which the Core answers.
+	LeakProtection bool `json:"leak-protection"`
+	// The chosen apps' IPv6 is refused: a node without IPv6 would otherwise
+	// fail those connections slowly, and browsers retry over IPv4 at once.
+	BlockIPv6 bool `json:"block-ipv6"`
+	// Known telemetry and ad hosts are refused for the chosen apps.
+	BlockTelemetry bool `json:"block-telemetry"`
+	// Processes the chosen apps started go their way even after the process
+	// between them exited, and programs from the same Store publisher's
+	// packages count as related (Windows only).
+	RelatedProcesses bool `json:"related-processes"`
 }
 
 type appRoute struct {
@@ -48,11 +65,17 @@ type appRoute struct {
 	folder string
 	// For a publisher pattern: the lower-case text its company must contain.
 	publisher string
+	// The path with its version folders dropped (stableAppPath): the same
+	// program after an update.
+	stable string
 }
 
 // Patterns stand in the gate under a name no executable has, which the
 // resolver answers with for the programs they cover.
 const appPatternPrefix = "@"
+
+// The name the Core's own checks carry through the gate.
+const appProbeName = appPatternPrefix + "probe"
 
 var appRouting struct {
 	sync.RWMutex
@@ -62,6 +85,12 @@ var appRouting struct {
 	exceptions []string
 	// By the app's rule name.
 	appExceptions map[string][]string
+
+	probeThroughVPN  bool
+	leakProtection   bool
+	blockIPv6        bool
+	blockTelemetry   bool
+	relatedProcesses bool
 }
 
 func handleSetAppRouting(params AppRoutingParams) bool {
@@ -109,10 +138,16 @@ func handleSetAppRouting(params AppRoutingParams) bool {
 	appRouting.apps = apps
 	appRouting.exceptions = parseExceptions(params.Exceptions)
 	appRouting.appExceptions = appExceptions
+	appRouting.probeThroughVPN = params.ProbeThroughVPN
+	appRouting.leakProtection = params.LeakProtection
+	appRouting.blockIPv6 = params.BlockIPv6
+	appRouting.blockTelemetry = params.BlockTelemetry
+	appRouting.relatedProcesses = params.RelatedProcesses
 	enabled := appRouting.enabled
 	appRouting.Unlock()
 	resetAppRoutingMatches()
 	installAppRoutingResolver(enabled)
+	setProcessTracking(enabled && params.RelatedProcesses)
 	return true
 }
 
@@ -132,7 +167,7 @@ func newAppRoute(value string) (appRoute, bool) {
 		log.Warnln("[AppRouting] skipped %q: its name cannot be matched by a rule", value)
 		return appRoute{}, false
 	}
-	return appRoute{name: name, path: path, folder: helperFolder(path)}, true
+	return appRoute{name: name, path: path, folder: helperFolder(path), stable: stableAppPath(path)}, true
 }
 
 // parseException turns what a person typed into a rule condition:
@@ -234,9 +269,36 @@ func appRoutingRules(apps []appRoute) []string {
 	appRouting.RLock()
 	exceptions := appRouting.exceptions
 	appExceptions := appRouting.appExceptions
+	probe := appRouting.probeThroughVPN
+	leakProtection := appRouting.leakProtection
+	blockIPv6 := appRouting.blockIPv6
+	blockTelemetry := appRouting.blockTelemetry
 	appRouting.RUnlock()
 
-	rules := []string{appRoutingRule(apps)}
+	gate := apps
+	if probe {
+		gate = append(append([]appRoute{}, apps...), appRoute{name: appProbeName})
+	}
+	rules := []string{appRoutingRule(gate)}
+	// Ahead of the exceptions: a DNS server in Russia is still a resolver
+	// that sees every name the app asks for.
+	if leakProtection {
+		rules = append(rules, "OR,("+strings.Join(dohConditions, ",")+"),REJECT")
+	}
+	if blockIPv6 {
+		rules = append(rules, "IP-CIDR6,::/0,REJECT,no-resolve")
+	}
+	if blockTelemetry {
+		rules = append(rules, "OR,("+strings.Join(telemetryConditions, ",")+"),REJECT")
+	}
+	// With leak protection an exception sends only TCP direct: STUN and
+	// other UDP keep to the profile's route.
+	direct := func(condition string) string {
+		if leakProtection {
+			return "AND,((NOT,((NETWORK,UDP)))," + condition + "),DIRECT"
+		}
+		return strings.TrimSuffix(strings.TrimPrefix(condition, "("), ")") + ",DIRECT"
+	}
 	names := map[string]string{}
 	for _, app := range apps {
 		names[strings.ToLower(app.name)] = app.name
@@ -252,15 +314,19 @@ func appRoutingRules(apps []appRoute) []string {
 		if !chosen || len(conditions) == 0 {
 			continue
 		}
-		rules = append(rules, "AND,((PROCESS-NAME,"+name+"),"+anyOf(conditions)+"),DIRECT")
+		condition := "(PROCESS-NAME," + name + ")," + anyOf(conditions)
+		if leakProtection {
+			condition = "(NOT,((NETWORK,UDP)))," + condition
+		}
+		rules = append(rules, "AND,("+condition+"),DIRECT")
 	}
 	switch len(exceptions) {
 	case 0:
 	case 1:
 		// A lone condition is a rule of its own: (DOMAIN-SUFFIX,ru).
-		rules = append(rules, strings.TrimSuffix(strings.TrimPrefix(exceptions[0], "("), ")")+",DIRECT")
+		rules = append(rules, direct(exceptions[0]))
 	default:
-		rules = append(rules, "OR,("+strings.Join(exceptions, ",")+"),DIRECT")
+		rules = append(rules, direct("(OR,("+strings.Join(exceptions, ",")+"))"))
 	}
 	return rules
 }
@@ -282,6 +348,7 @@ const (
 	appMatchChild     = "child"
 	appMatchFolder    = "folder"
 	appMatchPublisher = "publisher"
+	appMatchPackage   = "package"
 	// Per app, so a browser's renderers cannot grow the table without end.
 	maxAppMatches = 128
 )
@@ -363,6 +430,17 @@ func appRoutingRule(apps []appRoute) string {
 
 // appRoutingFindProcessMode keeps an update from turning process lookup off
 // under the gate, which would send every app DIRECT.
+// appRoutingProbeName is the process name the Core's own checks carry: the
+// gate's when they follow the chosen apps, mihomo's own otherwise.
+func appRoutingProbeName() string {
+	appRouting.RLock()
+	defer appRouting.RUnlock()
+	if appRouting.enabled && appRouting.probeThroughVPN {
+		return appProbeName
+	}
+	return ""
+}
+
 func appRoutingFindProcessMode(mode process.FindProcessMode) process.FindProcessMode {
 	if _, enabled := appRoutes(); enabled {
 		return process.FindProcessAlways

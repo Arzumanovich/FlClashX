@@ -6,6 +6,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/core/core.dart';
 import 'package:fl_clash/enum/enum.dart';
+import 'package:fl_clash/providers/app_routing_features.dart';
 import 'package:fl_clash/providers/app_routing_rules.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
@@ -117,10 +118,7 @@ Widget appRoutingPatternsSection(BuildContext context, WidgetRef ref) {
         trailing: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            TextButton(
-              onPressed: addFolder,
-              child: Text(t('Папка', 'Folder')),
-            ),
+            TextButton(onPressed: addFolder, child: Text(t('Папка', 'Folder'))),
             TextButton(
               onPressed: addPublisher,
               child: Text(t('Издатель', 'Publisher')),
@@ -142,17 +140,17 @@ class _PublisherDialog extends StatefulWidget {
 
 class _PublisherDialogState extends State<_PublisherDialog> {
   final _controller = TextEditingController();
-  late final Future<List<String>> _companies = loadRunningExecutables().then(
-    (items) {
-      final seen = <String>{};
-      return [
-        for (final item in items)
-          if (item.company.trim() case final company
-              when company.isNotEmpty && seen.add(company.toLowerCase()))
-            company,
-      ]..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
-    },
-  );
+  late final Future<List<String>> _companies = loadRunningExecutables().then((
+    items,
+  ) {
+    final seen = <String>{};
+    return [
+      for (final item in items)
+        if (item.company.trim() case final company
+            when company.isNotEmpty && seen.add(company.toLowerCase()))
+          company,
+    ]..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+  });
 
   @override
   void dispose() {
@@ -185,7 +183,12 @@ class _PublisherDialogState extends State<_PublisherDialog> {
               onSubmitted: (value) => Navigator.of(context).pop(value),
             ),
             const SizedBox(height: 12),
-            Text(t('Издатели запущенных программ', 'Running programs\' publishers')),
+            Text(
+              t(
+                'Издатели запущенных программ',
+                'Running programs\' publishers',
+              ),
+            ),
             const SizedBox(height: 8),
             Expanded(
               child: FutureBuilder<List<String>>(
@@ -245,8 +248,17 @@ class _AppRoutingKillSwitchSectionState
   Future<void> _set(bool enable, List<String> apps) async {
     setState(() => _busy = true);
     try {
+      final programs = enable
+          ? await killSwitchProgramsFor(
+              apps: apps,
+              rules: ref.read(appRoutingRulesProvider),
+              expand: ref.read(
+                appRoutingFeaturesProvider,
+              )[AppRoutingFeature.killSwitchExpand],
+            )
+          : const <String>[];
       final done = enable
-          ? await applyKillSwitch(apps)
+          ? await applyKillSwitch(programs)
           : await clearKillSwitch();
       if (!mounted) {
         return;
@@ -266,10 +278,8 @@ class _AppRoutingKillSwitchSectionState
       }
       _updateRules(
         ref,
-        (rules) => rules.copyWith(
-          killSwitch: enable,
-          killSwitchApplied: enable ? apps : const [],
-        ),
+        (rules) =>
+            rules.copyWith(killSwitch: enable, killSwitchApplied: programs),
       );
     } finally {
       if (mounted) {
@@ -285,9 +295,16 @@ class _AppRoutingKillSwitchSectionState
     final apps = ref.watch(
       vpnSettingProvider.select((state) => state.accessControlProps.acceptList),
     );
-    String key(List<String> list) =>
-        (list.map((item) => item.toLowerCase()).toList()..sort()).join('\n');
-    final stale = rules.killSwitch && key(apps) != key(rules.killSwitchApplied);
+    // The written rules cover more than the list when they expand to the
+    // apps' folders; stale is a chosen app they miss.
+    final applied = {
+      for (final item in rules.killSwitchApplied) item.toLowerCase(),
+    };
+    final stale =
+        rules.killSwitch &&
+        apps.any(
+          (app) => app.contains(r'\') && !applied.contains(app.toLowerCase()),
+        );
     return generateSection(
       title: 'Kill switch',
       items: [
@@ -404,7 +421,9 @@ class _AppExitCheckState extends State<AppExitCheck> {
           ListItem(
             leading: const GlyphIcon(AppGlyphs.error),
             title: Text(t('Не удалось проверить', 'The check failed')),
-            subtitle: Text([route, error].where((s) => s.isNotEmpty).join('\n')),
+            subtitle: Text(
+              [route, error].where((s) => s.isNotEmpty).join('\n'),
+            ),
           ),
         if (ip.isNotEmpty)
           ListItem(
@@ -547,7 +566,8 @@ Future<void> importAppRouting(BuildContext context, WidgetRef ref) async {
   final imported = AppRoutingRules.fromJson(data);
   final apps = [
     for (final item in (data['apps'] is List ? data['apps'] as List : const []))
-      if (item is String && item.trim().isNotEmpty) _localPath(item.trim(), home),
+      if (item is String && item.trim().isNotEmpty)
+        _localPath(item.trim(), home),
   ];
   updateAppRouting(
     ref,

@@ -61,6 +61,7 @@ enum CoreMethod {
   checkAppExit,
   getRunningApps,
   applyKillSwitch,
+  appRoutingTool,
 }
 
 class CoreMethodCall {

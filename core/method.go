@@ -214,6 +214,7 @@ var methodHandlers = map[CoreMethod]methodHandler{
 	checkAppExitMethod:         withArguments(handleCheckAppExit),
 	getRunningAppsMethod:       withArguments(handleGetRunningApps),
 	applyKillSwitchMethod:      withArguments(handleApplyKillSwitch),
+	appRoutingToolMethod:       withArguments(handleAppRoutingTool),
 
 	outboundIpMethod:               withArguments(handleOutboundIp),
 	serviceCheckMethod:             withArguments(handleServiceCheck),

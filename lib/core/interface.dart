@@ -92,6 +92,15 @@ mixin CoreInterface {
     Map<String, List<String>> appExceptions = const {},
     List<String> folders = const [],
     List<String> publishers = const [],
+    Map<String, bool> options = const {},
+  });
+
+  /// The extra Windows app routing tools (core/app_routing_tools.go): the
+  /// answer's data, or a [MessageException] with the Core's error.
+  Future<Object?> appRoutingTool(
+    String action, {
+    Map<String, Object?> args = const {},
+    Duration timeout = const Duration(seconds: 30),
   });
 
   /// The executables the Core sent each chosen app's way, and why
@@ -660,6 +669,7 @@ abstract class CoreHandlerInterface with CoreInterface {
     Map<String, List<String>> appExceptions = const {},
     List<String> folders = const [],
     List<String> publishers = const [],
+    Map<String, bool> options = const {},
   }) async {
     return await _invokeMethod<bool>(
           method: CoreMethod.setAppRouting,
@@ -670,9 +680,28 @@ abstract class CoreHandlerInterface with CoreInterface {
             'app-exceptions': appExceptions,
             'folders': folders,
             'publishers': publishers,
+            ...options,
           },
         ) ??
         false;
+  }
+
+  @override
+  Future<Object?> appRoutingTool(
+    String action, {
+    Map<String, Object?> args = const {},
+    Duration timeout = const Duration(seconds: 30),
+  }) async {
+    final result = await _invokeMethod<Map<String, dynamic>>(
+      method: CoreMethod.appRoutingTool,
+      arguments: {'action': action, 'args': args},
+      timeout: timeout,
+    );
+    final error = result?['error'];
+    if (error is String && error.isNotEmpty) {
+      throw MessageException(error);
+    }
+    return result?['data'];
   }
 
   @override

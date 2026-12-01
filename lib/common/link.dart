@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:app_links/app_links.dart';
 import 'package:flutter/foundation.dart';
 
+import 'app_routing_tools.dart';
 import 'print.dart';
 import 'protocol.dart';
 import 'string.dart';
@@ -41,6 +42,20 @@ class LinkManager {
   StreamSubscription? subscription;
   Uri? _pendingUri;
 
+  /// Windows app routing's Explorer entry (flclashx://run-via-vpn?path=...);
+  /// links that come before a handler is set wait for it.
+  void Function(String path)? _runViaVpn;
+  final List<String> _pendingRuns = [];
+
+  set runViaVpnHandler(void Function(String path)? handler) {
+    _runViaVpn = handler;
+    if (handler != null) {
+      final pending = [..._pendingRuns];
+      _pendingRuns.clear();
+      pending.forEach(handler);
+    }
+  }
+
   LinkManager._internal();
 
   @visibleForTesting
@@ -74,6 +89,17 @@ class LinkManager {
   /// The nested url carries the subscription's credentials, so the log
   /// names only its host.
   void _handle(Uri uri, Function(String url) installConfigCallBack) {
+    final run = runViaVpnPath(uri);
+    if (run != null) {
+      commonPrint.log('onAppLink: run via VPN');
+      final handler = _runViaVpn;
+      if (handler == null) {
+        _pendingRuns.add(run);
+      } else {
+        handler(run);
+      }
+      return;
+    }
     final url = _installConfigUrl(uri);
     final target = url?.webUri?.host;
     commonPrint.log(

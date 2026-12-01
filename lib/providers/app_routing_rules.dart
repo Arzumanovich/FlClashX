@@ -106,12 +106,12 @@ class AppRoutingRules {
 
 /// Ready-made exceptions a person adds with one tap.
 const appRoutingPresets = <({String ru, String en, List<String> values})>[
+  (ru: 'Российские сайты', en: 'Russian sites', values: ['.ru', '.рф', '.su']),
   (
-    ru: 'Российские сайты',
-    en: 'Russian sites',
-    values: ['.ru', '.рф', '.su'],
+    ru: 'Российские IP-адреса',
+    en: 'Russian IP addresses',
+    values: ['geoip:RU'],
   ),
-  (ru: 'Российские IP-адреса', en: 'Russian IP addresses', values: ['geoip:RU']),
   (
     ru: 'Локальная сеть',
     en: 'Local network',

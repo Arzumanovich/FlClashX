@@ -165,8 +165,9 @@ Future<String> buildProcessReport(
         item.parents.join(', '),
         item.started,
         routed.contains(item.path.toLowerCase()) ? yes : '',
-        (destinations[item.path.toLowerCase()]?.toList() ?? const [])
-            .join('\n'),
+        (destinations[item.path.toLowerCase()]?.toList() ?? const []).join(
+          '\n',
+        ),
         item.remotes.join('\n'),
       ].map(_csvField).join(';'),
   ];

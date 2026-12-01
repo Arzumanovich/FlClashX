@@ -60,6 +60,9 @@ func probeMetadata(address string) (*constant.Metadata, error) {
 		DNSMode: constant.DNSNormal,
 		Process: constant.MihomoName,
 	}
+	if name := appRoutingProbeName(); name != "" {
+		metadata.Process = name
+	}
 	if err := metadata.SetRemoteAddress(address); err != nil {
 		return nil, err
 	}

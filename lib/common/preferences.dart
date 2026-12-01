@@ -194,7 +194,31 @@ class Preferences {
 
   Future<void> saveAppRoutingRules(Map<String, Object?> rules) async {
     final sharedPreferencesIns = await _store.value;
-    await sharedPreferencesIns?.setString(appRoutingRulesKey, json.encode(rules));
+    await sharedPreferencesIns?.setString(
+      appRoutingRulesKey,
+      json.encode(rules),
+    );
+  }
+
+  /// A JSON value Windows app routing keeps on this machine: its feature
+  /// switches, the check history, the daily summary.
+  Future<Object?> getJsonValue(String key) async {
+    try {
+      final sharedPreferencesIns = await _store.value;
+      final raw = sharedPreferencesIns?.getString(key);
+      return raw == null ? null : json.decode(raw);
+    } catch (e) {
+      commonPrint.log(
+        'getJsonValue $key error ${e.toString()}',
+        logLevel: LogLevel.warning,
+      );
+      return null;
+    }
+  }
+
+  Future<void> saveJsonValue(String key, Object? value) async {
+    final sharedPreferencesIns = await _store.value;
+    await sharedPreferencesIns?.setString(key, json.encode(value));
   }
 
   Future<void> clearSystemDnsRecord() async {

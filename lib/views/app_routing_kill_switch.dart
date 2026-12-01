@@ -1,6 +1,8 @@
 import 'dart:io';
 
+import 'package:fl_clash/common/app_routing_tools.dart' as tools;
 import 'package:fl_clash/core/core.dart';
+import 'package:fl_clash/providers/app_routing_rules.dart';
 
 /// The kill switch: Windows firewall rules that block the chosen apps from
 /// reaching the network any way but through the VPN. They stay when FlClashX
@@ -28,3 +30,21 @@ Future<bool> applyKillSwitch(List<String> programs) async {
 }
 
 Future<bool> clearKillSwitch() => applyKillSwitch(const []);
+
+/// The programs the kill switch blocks for [apps]: the apps themselves, and
+/// with [expand] everything in their folders (an update's new version folder
+/// included), the folder and publisher patterns' programs, the processes the
+/// apps started and their Store packages.
+Future<List<String>> killSwitchProgramsFor({
+  required List<String> apps,
+  required AppRoutingRules rules,
+  required bool expand,
+}) => tools.killSwitchPrograms(
+  programs: [
+    for (final app in apps)
+      if (app.contains(r'')) app,
+  ],
+  folders: expand ? rules.folders : const [],
+  publishers: expand ? rules.publishers : const [],
+  expand: expand,
+);

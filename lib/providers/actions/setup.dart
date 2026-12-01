@@ -7,6 +7,7 @@ typedef _SetupInputs = (
   PatchClashConfig,
   NetworkProps,
   SetupParams,
+  String,
 );
 
 typedef BuiltProfile = ({
@@ -44,6 +45,9 @@ class SetupAction extends _$SetupAction {
   _RunRequest? _latestRunRequest;
   DateTime? _startTime;
   _SetupInputs? _appliedInputs;
+
+  /// The Windows app routing the Core last loaded; null until a push lands.
+  String? _appliedAppRouting;
   var _lastPushDuration = Duration.zero;
   var _pendingForceApply = false;
   int? _ruleRefreshProfileId;
@@ -100,6 +104,29 @@ class SetupAction extends _$SetupAction {
   // The selection reaches the Core through changeProxy, not through an apply.
   SetupParams get _appliedParams =>
       _setupParams.copyWith(selectedMap: const {});
+
+  /// What the Core folds into the config it loads (Windows app routing): the
+  /// profile's md5 does not carry it, so a switch turned off would otherwise
+  /// leave the gate in place.
+  Future<String> _appRoutingSignature() async {
+    if (!system.isWindows) {
+      return '';
+    }
+    await ref.read(appRoutingRulesProvider.notifier).loaded;
+    await ref.read(appRoutingFeaturesProvider.notifier).loaded;
+    final access = ref.read(vpnSettingProvider).accessControlProps;
+    return json.encode({
+      'enable': access.enable,
+      'apps': access.acceptList,
+      'rules': ref.read(appRoutingRulesProvider).coreSignature,
+      'options': _appRoutingOptions(),
+    });
+  }
+
+  Map<String, bool> _appRoutingOptions() => appRoutingCoreOptions(
+    ref.read(appRoutingFeaturesProvider),
+    ref.read(appRoutingRuntimeProvider),
+  );
 
   Future<bool> fullSetup() async {
     // Startup may already be applying the profile this replaces.
@@ -555,6 +582,7 @@ class SetupAction extends _$SetupAction {
           _effectivePatchConfig(ref.read(patchClashConfigProvider)),
           ref.read(networkSettingProvider),
           _appliedParams,
+          await _appRoutingSignature(),
         );
   }
 
@@ -978,6 +1006,7 @@ class SetupAction extends _$SetupAction {
       return _SetupTaskResult.handoffToCoreRestart;
     }
     final pushWatch = Stopwatch()..start();
+    final appRouting = await _appRoutingSignature();
     final realPatchConfig = _effectivePatchConfig(patchConfig);
     final networkSetting = ref.read(networkSettingProvider);
     SetupState? setupState;
@@ -994,12 +1023,16 @@ class SetupAction extends _$SetupAction {
         realPatchConfig,
         networkSetting,
         _appliedParams,
+        appRouting,
       ),
       _ => null,
     };
     final yamlString = realProfile?.yaml ?? '';
     final yamlMd5 = realProfile?.md5 ?? '';
-    if (!profileFailed && yamlMd5 == globalState.lastConfigMd5 && !force) {
+    if (!profileFailed &&
+        yamlMd5 == globalState.lastConfigMd5 &&
+        (!system.isWindows || appRouting == _appliedAppRouting) &&
+        !force) {
       _appliedInputs = inputs;
       globalState.lastConfigCounts = realProfile.counts;
       await preloadInvoke?.call();
@@ -1008,6 +1041,8 @@ class SetupAction extends _$SetupAction {
     // Go answers a config it rejects by running its built-in default, which
     // has no proxies, so until this push succeeds no applied config is known.
     _appliedInputs = null;
+    final previousAppRouting = _appliedAppRouting;
+    _appliedAppRouting = null;
     _pushes++;
     globalState.lastConfigMd5 = null;
     globalState.lastConfigCounts = null;
@@ -1042,6 +1077,7 @@ class SetupAction extends _$SetupAction {
               appExceptions: rules.perApp,
               folders: rules.folders,
               publishers: rules.publishers,
+              options: _appRoutingOptions(),
             );
           }
           final String message;
@@ -1069,6 +1105,19 @@ class SetupAction extends _$SetupAction {
         globalState.lastConfigCounts =
             realProfile?.counts ?? configCountsOf(const {});
         _appliedInputs = inputs;
+        _appliedAppRouting = appRouting;
+        // mihomo keeps open connections on the route they were given: a
+        // browser that went DIRECT under the gate would stay DIRECT after the
+        // switch is turned off until it reconnects on its own.
+        if (system.isWindows &&
+            previousAppRouting != null &&
+            previousAppRouting != appRouting) {
+          try {
+            await _core.closeConnections();
+          } catch (e) {
+            commonPrint.log('close connections ===> ${compactError(e)}');
+          }
+        }
         if (system.isAndroid) {
           await preferences.saveAppliedConfigMd5(yamlMd5);
         }

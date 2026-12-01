@@ -35,7 +35,9 @@ Widget buildManagerStack({
     child: CoreManager(
       child: ConnectivityManager(
         onConnectivityChanged: onConnectivityChanged,
-        child: platformApp,
+        child: Platform.isWindows
+            ? AppRoutingManager(child: platformApp)
+            : platformApp,
       ),
     ),
   );

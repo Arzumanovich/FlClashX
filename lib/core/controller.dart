@@ -324,6 +324,7 @@ class CoreController {
     Map<String, List<String>> appExceptions = const {},
     List<String> folders = const [],
     List<String> publishers = const [],
+    Map<String, bool> options = const {},
   }) => _interface.setAppRouting(
     enable: enable,
     apps: apps,
@@ -331,7 +332,14 @@ class CoreController {
     appExceptions: appExceptions,
     folders: folders,
     publishers: publishers,
+    options: options,
   );
+
+  Future<Object?> appRoutingTool(
+    String action, {
+    Map<String, Object?> args = const {},
+    Duration timeout = const Duration(seconds: 30),
+  }) => _interface.appRoutingTool(action, args: args, timeout: timeout);
 
   Future<Map<String, Object?>> checkAppExit(String app) =>
       _interface.checkAppExit(app);

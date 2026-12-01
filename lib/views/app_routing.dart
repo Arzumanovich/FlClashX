@@ -8,6 +8,10 @@ import 'package:fl_clash/ui/ui.dart';
 import 'package:fl_clash/views/app_routing_detail.dart';
 import 'package:fl_clash/views/app_routing_extras.dart';
 import 'package:fl_clash/views/app_routing_processes.dart';
+import 'package:fl_clash/views/app_routing_settings.dart';
+import 'package:desktop_drop/desktop_drop.dart';
+import 'package:fl_clash/common/app_routing_tools.dart' show programOf;
+import 'package:fl_clash/providers/app_routing_features.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' show basenameWithoutExtension;
@@ -134,110 +138,203 @@ class AppRoutingView extends ConsumerWidget {
           tooltip: text(context, 'Экспорт списка', 'Export the list'),
           onPressed: () => exportAppRouting(context, ref),
         ),
+        IconButtonData(
+          glyph: AppGlyphs.sliders,
+          tooltip: AppRoutingSettingsView.title(context),
+          onPressed: () =>
+              BaseNavigator.push(context, const AppRoutingSettingsView()),
+        ),
       ],
       body: AppBarClearance(
-        child: ListView(
-          padding: EdgeInsets.only(
-            left: 16,
-            right: 16,
-            top: context.contentTopPadding,
-            bottom: 32 + context.bottomInset,
-          ),
-          children: [
-            generateSection(
-              items: [
-                ListItem.toggle(
-                  title: Text(
-                    text(
-                      context,
-                      'Только выбранные приложения',
-                      'Only the chosen apps',
-                    ),
-                  ),
-                  subtitle: Text(
-                    text(
-                      context,
-                      'Остальные приложения подключаются напрямую. '
-                          'Лучше всего работает в режиме TUN.',
-                      'Every other app connects directly. '
-                          'Works best in TUN mode.',
-                    ),
-                  ),
-                  value: access.enable,
-                  onChanged: (value) => updateAppRouting(
-                    ref,
-                    (state) => state.copyWith(enable: value),
-                  ),
-                ),
-              ],
+        child: _AppRoutingDropTarget(
+          child: ListView(
+            padding: EdgeInsets.only(
+              left: 16,
+              right: 16,
+              top: context.contentTopPadding,
+              bottom: 32 + context.bottomInset,
             ),
-            if (apps.isEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 48),
-                child: NullStatus(
-                  label: text(context, 'Нет приложений', 'No apps'),
-                  description: text(
-                    context,
-                    'Добавьте приложение из запущенных или выберите его .exe. '
-                        'Его дочерние процессы и программы из его папки '
-                        'тоже пойдут через VPN.',
-                    'Add a running app or choose its .exe. The processes it '
-                        'starts and the programs in its folder go through '
-                        'the VPN too.',
-                  ),
-                ),
-              )
-            else
+            children: [
               generateSection(
-                title: text(context, 'Через VPN', 'Through VPN'),
                 items: [
-                  for (final path in apps)
-                    ListItem(
-                      leading: const GlyphIcon(AppGlyphs.appsList),
-                      onTap: () => BaseNavigator.push(
+                  ListItem.toggle(
+                    title: Text(
+                      text(
                         context,
-                        AppRoutingAppView(path: path),
-                      ),
-                      title: Text(
-                        basenameWithoutExtension(path),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      subtitle: Text(
-                        rules.of(path).isEmpty
-                            ? path
-                            : '${text(context, 'Напрямую', 'Direct')}: '
-                                  '${rules.of(path).join(', ')}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      trailing: IconButton(
-                        tooltip: text(context, 'Убрать', 'Remove'),
-                        icon: const GlyphIcon(AppGlyphs.remove),
-                        onPressed: () => removeRoutedApp(ref, path),
+                        'Только выбранные приложения',
+                        'Only the chosen apps',
                       ),
                     ),
+                    subtitle: Text(
+                      text(
+                        context,
+                        'Остальные приложения подключаются напрямую. '
+                            'Лучше всего работает в режиме TUN.',
+                        'Every other app connects directly. '
+                            'Works best in TUN mode.',
+                      ),
+                    ),
+                    value: access.enable,
+                    onChanged: (value) => updateAppRouting(
+                      ref,
+                      (state) => state.copyWith(enable: value),
+                    ),
+                  ),
                 ],
               ),
-            appRoutingPatternsSection(context, ref),
-            const AppRoutingKillSwitchSection(),
-            generateSection(
-              title: text(
-                context,
-                'Исключения для всех приложений',
-                'Exceptions for every app',
-              ),
-              items: [
-                AppRoutingExceptionsEditor(
-                  values: rules.shared,
-                  onChanged: (values) => ref
-                      .read(appRoutingRulesProvider.notifier)
-                      .update((rules) => rules.withShared(values)),
+              if (apps.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 48),
+                  child: NullStatus(
+                    label: text(context, 'Нет приложений', 'No apps'),
+                    description: text(
+                      context,
+                      'Добавьте приложение из запущенных или выберите его .exe. '
+                          'Его дочерние процессы и программы из его папки '
+                          'тоже пойдут через VPN.',
+                      'Add a running app or choose its .exe. The processes it '
+                          'starts and the programs in its folder go through '
+                          'the VPN too.',
+                    ),
+                  ),
+                )
+              else
+                generateSection(
+                  title: text(context, 'Через VPN', 'Through VPN'),
+                  items: [
+                    for (final path in apps)
+                      ListItem(
+                        leading: const GlyphIcon(AppGlyphs.appsList),
+                        onTap: () => BaseNavigator.push(
+                          context,
+                          AppRoutingAppView(path: path),
+                        ),
+                        title: Text(
+                          basenameWithoutExtension(path),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: Text(
+                          rules.of(path).isEmpty
+                              ? path
+                              : '${text(context, 'Напрямую', 'Direct')}: '
+                                    '${rules.of(path).join(', ')}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        trailing: IconButton(
+                          tooltip: text(context, 'Убрать', 'Remove'),
+                          icon: const GlyphIcon(AppGlyphs.remove),
+                          onPressed: () => removeRoutedApp(ref, path),
+                        ),
+                      ),
+                  ],
                 ),
-              ],
-            ),
-          ],
+              appRoutingPatternsSection(context, ref),
+              const AppRoutingKillSwitchSection(),
+              generateSection(
+                title: text(
+                  context,
+                  'Исключения для всех приложений',
+                  'Exceptions for every app',
+                ),
+                items: [
+                  AppRoutingExceptionsEditor(
+                    values: rules.shared,
+                    onChanged: (values) => ref
+                        .read(appRoutingRulesProvider.notifier)
+                        .update((rules) => rules.withShared(values)),
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
+      ),
+    );
+  }
+}
+
+/// Programs dropped on the page join the list: an .exe, or a shortcut's
+/// target. Off with its switch in the more features page.
+class _AppRoutingDropTarget extends ConsumerStatefulWidget {
+  const _AppRoutingDropTarget({required this.child});
+
+  final Widget child;
+
+  @override
+  ConsumerState<_AppRoutingDropTarget> createState() =>
+      _AppRoutingDropTargetState();
+}
+
+class _AppRoutingDropTargetState extends ConsumerState<_AppRoutingDropTarget> {
+  var _over = false;
+
+  void _drop(DropDoneDetails details) {
+    setState(() => _over = false);
+    final programs = <String>[];
+    final skipped = <String>[];
+    for (final file in details.files) {
+      final program = programOf(file.path);
+      if (program == null) {
+        skipped.add(file.name);
+      } else {
+        programs.add(program);
+      }
+    }
+    if (programs.isNotEmpty) {
+      addRoutedApps(ref, programs);
+    }
+    if (skipped.isNotEmpty) {
+      context.showNotifier(
+        appRoutingText(
+          context,
+          'Не программа .exe: ${skipped.join(', ')}',
+          'Not an .exe program: ${skipped.join(', ')}',
+        ),
+        level: MessageLevel.error,
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = ref.watch(
+      appRoutingFeaturesProvider.select(
+        (features) => features[AppRoutingFeature.dragDrop],
+      ),
+    );
+    if (!enabled) {
+      return widget.child;
+    }
+    return DropTarget(
+      onDragEntered: (_) => setState(() => _over = true),
+      onDragExited: (_) => setState(() => _over = false),
+      onDragDone: _drop,
+      child: Stack(
+        children: [
+          widget.child,
+          if (_over)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: ColoredBox(
+                  color: Theme.of(
+                    context,
+                  ).colorScheme.primary.withValues(alpha: 0.08),
+                  child: Center(
+                    child: Text(
+                      appRoutingText(
+                        context,
+                        'Отпустите, чтобы добавить',
+                        'Drop to add',
+                      ),
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }

@@ -46,9 +46,22 @@ func resolveRoutedApp(metadata *C.Metadata) (string, error) {
 		recordAppRoutingMatch(name, metadata.ProcessPath, reason)
 		return name, nil
 	}
+	related := relatedProcessesOn()
+	if related {
+		if name, ok := relatedPackage(apps, metadata.ProcessPath); ok {
+			recordAppRoutingMatch(name, metadata.ProcessPath, appMatchPackage)
+			return name, nil
+		}
+	}
 	pid, ok := socketOwner(metadata.NetWork.String(), metadata.SrcIP, metadata.SrcPort)
 	if !ok {
 		return "", errNotAppRouted
+	}
+	if related {
+		if name, ok := trackedApp(pid); ok {
+			recordAppRoutingMatch(name, metadata.ProcessPath, appMatchChild)
+			return name, nil
+		}
 	}
 	name, err := routedAncestor(apps, pid)
 	if err == nil {
@@ -63,9 +76,15 @@ func matchAppPath(apps []appRoute, path string) (string, string, bool) {
 	}
 	lower := strings.ToLower(filepath.Clean(path))
 	base := filepath.Base(path)
+	stable := ""
 	for _, app := range apps {
+		if app.stable != "" && stable == "" {
+			stable = stableAppPath(path)
+		}
 		switch {
 		case app.path != "" && lower == app.path:
+			return app.name, appMatchSelf, true
+		case app.stable != "" && stable == app.stable:
 			return app.name, appMatchSelf, true
 		case app.path == "" && strings.EqualFold(base, app.name):
 			return app.name, appMatchSelf, true

@@ -74,6 +74,7 @@ const (
 	checkAppExitMethod             CoreMethod = "checkAppExit"
 	getRunningAppsMethod           CoreMethod = "getRunningApps"
 	applyKillSwitchMethod          CoreMethod = "applyKillSwitch"
+	appRoutingToolMethod           CoreMethod = "appRoutingTool"
 )
 
 type MessageType string

@@ -43,7 +43,9 @@ class _AppRoutingExceptionsEditorState
   void _add(Iterable<String> values) {
     final known = widget.values.map((value) => value.toLowerCase()).toSet();
     final added = [
-      for (final value in values.expand((value) => value.split(RegExp(r'[\s,;]+'))))
+      for (final value in values.expand(
+        (value) => value.split(RegExp(r'[\s,;]+')),
+      ))
         if (value.trim() case final item when item.isNotEmpty)
           if (known.add(item.toLowerCase())) item,
     ];
@@ -124,9 +126,9 @@ class _AppRoutingExceptionsEditorState
               'These go directly, past the VPN. A domain covers its '
                   'subdomains: vk.com includes m.vk.com.',
             ),
-            style: Theme.of(
-              context,
-            ).textTheme.bodySmall?.copyWith(color: colorScheme.onSurfaceVariant),
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: colorScheme.onSurfaceVariant,
+            ),
           ),
         ],
       ),
@@ -138,8 +140,10 @@ class _AppRoutingExceptionsEditorState
 /// core/app_routing_windows.go (helperFolder), or null when it is shared.
 String? appRoutingFolderOf(String path) {
   var dir = p.dirname(path);
-  if (RegExp(r'^(app-)?v?\d+(\.\d+)+$', caseSensitive: false)
-      .hasMatch(p.basename(dir))) {
+  if (RegExp(
+    r'^(app-)?v?\d+(\.\d+)+$',
+    caseSensitive: false,
+  ).hasMatch(p.basename(dir))) {
     dir = p.dirname(dir);
   }
   final lower = p.normalize(dir).toLowerCase();
@@ -259,7 +263,8 @@ class _AppRoutingAppViewState extends ConsumerState<AppRoutingAppView> {
       // A folder that cannot be read leaves the list short.
     }
     programs.sort(
-      (a, b) => p.basename(a).toLowerCase().compareTo(p.basename(b).toLowerCase()),
+      (a, b) =>
+          p.basename(a).toLowerCase().compareTo(p.basename(b).toLowerCase()),
     );
     if (mounted) {
       setState(() => _folderPrograms = programs);
@@ -287,7 +292,8 @@ class _AppRoutingAppViewState extends ConsumerState<AppRoutingAppView> {
             company.isNotEmpty &&
             !_genericCompanies.contains(company) &&
             itemCompany == company;
-        final namedAfter = name.length >= 4 &&
+        final namedAfter =
+            name.length >= 4 &&
             (item.path.toLowerCase().contains(name) ||
                 item.title.toLowerCase().contains(name));
         return sameCompany || namedAfter;
@@ -429,7 +435,10 @@ class _AppRoutingAppViewState extends ConsumerState<AppRoutingAppView> {
                             folder,
                             ..._folderPrograms
                                 .take(12)
-                                .map((path) => '• ${p.relative(path, from: folder)}'),
+                                .map(
+                                  (path) =>
+                                      '• ${p.relative(path, from: folder)}',
+                                ),
                             if (_folderPrograms.length > 12) '…',
                           ].join('\n'),
                         ),
@@ -460,9 +469,7 @@ class _AppRoutingAppViewState extends ConsumerState<AppRoutingAppView> {
                 ),
                 if (candidates != null && candidates.isEmpty)
                   ListItem(
-                    title: Text(
-                      t('Ничего не найдено', 'Nothing found'),
-                    ),
+                    title: Text(t('Ничего не найдено', 'Nothing found')),
                   ),
                 if (candidates != null)
                   for (final item in candidates)
