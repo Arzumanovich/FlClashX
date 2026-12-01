@@ -71,6 +71,7 @@ const (
 	getTunFailedMethod             CoreMethod = "getTunFailed"
 	setAppRoutingMethod            CoreMethod = "setAppRouting"
 	getAppRoutingMatchesMethod     CoreMethod = "getAppRoutingMatches"
+	checkAppExitMethod             CoreMethod = "checkAppExit"
 )
 
 type MessageType string

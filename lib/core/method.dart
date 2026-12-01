@@ -58,6 +58,7 @@ enum CoreMethod {
   getTunFailed,
   setAppRouting,
   getAppRoutingMatches,
+  checkAppExit,
 }
 
 class CoreMethodCall {

@@ -135,3 +135,24 @@ func TestAppRoutingMatchesAreRecordedPerApp(t *testing.T) {
 		t.Errorf("matches = %+v", matches)
 	}
 }
+
+func TestAppRoutingPatternsJoinTheGate(t *testing.T) {
+	t.Cleanup(func() { handleSetAppRouting(AppRoutingParams{}) })
+	handleSetAppRouting(AppRoutingParams{
+		Enable:     true,
+		Folders:    []string{`C:\Games\`},
+		Publishers: []string{"Valve"},
+	})
+	apps, enabled := appRoutes()
+	if !enabled || len(apps) != 2 {
+		t.Fatalf("apps = %+v, enabled = %v; want the two patterns", apps, enabled)
+	}
+	if apps[1].publisher != "valve" {
+		t.Errorf("publisher = %q, want it lower case", apps[1].publisher)
+	}
+	for _, line := range appRoutingRules(apps) {
+		if _, err := parseRuleLine(line); err != nil {
+			t.Errorf("mihomo rejected %q: %v", line, err)
+		}
+	}
+}

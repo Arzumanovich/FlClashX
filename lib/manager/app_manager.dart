@@ -82,7 +82,7 @@ class _AppStateManagerState extends ConsumerState<AppStateManager>
         },
       );
       ref.listenManual(
-        appRoutingRulesProvider.select((rules) => rules.signature),
+        appRoutingRulesProvider.select((rules) => rules.coreSignature),
         (prev, next) {
           if (prev != null && prev != next) {
             ref

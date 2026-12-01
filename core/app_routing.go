@@ -1,6 +1,7 @@
 package core
 
 import (
+	"fmt"
 	"net/netip"
 	"path/filepath"
 	"sort"
@@ -30,6 +31,11 @@ type AppRoutingParams struct {
 	Exceptions []string `json:"exceptions"`
 	// Destinations one chosen app reaches directly, by its path as in Apps.
 	AppExceptions map[string][]string `json:"app-exceptions"`
+	// Every program under these folders counts as chosen.
+	Folders []string `json:"folders"`
+	// Every program whose publisher (its file's company) contains one of
+	// these counts as chosen; Windows only.
+	Publishers []string `json:"publishers"`
 }
 
 type appRoute struct {
@@ -40,7 +46,13 @@ type appRoute struct {
 	// The folder whose executables count as the app's own helpers; empty when
 	// that folder is shared (system folders, drive roots).
 	folder string
+	// For a publisher pattern: the lower-case text its company must contain.
+	publisher string
 }
+
+// Patterns stand in the gate under a name no executable has, which the
+// resolver answers with for the programs they cover.
+const appPatternPrefix = "@"
 
 var appRouting struct {
 	sync.RWMutex
@@ -62,6 +74,26 @@ func handleSetAppRouting(params AppRoutingParams) bool {
 		}
 		seen[strings.ToLower(route.name)+"|"+route.path] = true
 		apps = append(apps, route)
+	}
+	for index, folder := range params.Folders {
+		folder = strings.TrimSpace(folder)
+		if folder == "" {
+			continue
+		}
+		apps = append(apps, appRoute{
+			name:   fmt.Sprintf("%sfolder-%d", appPatternPrefix, index),
+			folder: strings.TrimRight(strings.ToLower(filepath.Clean(folder)), `\/`),
+		})
+	}
+	for index, publisher := range params.Publishers {
+		publisher = strings.ToLower(strings.TrimSpace(publisher))
+		if publisher == "" {
+			continue
+		}
+		apps = append(apps, appRoute{
+			name:      fmt.Sprintf("%spublisher-%d", appPatternPrefix, index),
+			publisher: publisher,
+		})
 	}
 	appExceptions := map[string][]string{}
 	for key, values := range params.AppExceptions {
@@ -246,9 +278,10 @@ type AppRoutingMatch struct {
 }
 
 const (
-	appMatchSelf   = "self"
-	appMatchChild  = "child"
-	appMatchFolder = "folder"
+	appMatchSelf      = "self"
+	appMatchChild     = "child"
+	appMatchFolder    = "folder"
+	appMatchPublisher = "publisher"
 	// Per app, so a browser's renderers cannot grow the table without end.
 	maxAppMatches = 128
 )

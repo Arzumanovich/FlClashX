@@ -9,27 +9,73 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 /// are what a person types; the Core reads them (core/app_routing.go):
 /// `.ru`, `vk.com`, `keyword:sber`, `geosite:…`, `geoip:RU`, `10.0.0.0/8`.
 class AppRoutingRules {
-  const AppRoutingRules({this.shared = const [], this.perApp = const {}});
+  const AppRoutingRules({
+    this.shared = const [],
+    this.perApp = const {},
+    this.folders = const [],
+    this.publishers = const [],
+    this.killSwitch = false,
+    this.killSwitchApplied = const [],
+  });
 
   final List<String> shared;
   final Map<String, List<String>> perApp;
 
+  /// Every program under these folders goes through the VPN.
+  final List<String> folders;
+
+  /// Every program whose publisher contains one of these does.
+  final List<String> publishers;
+
+  /// Whether the chosen apps are blocked outside the VPN, and the executables
+  /// the firewall rules were last written for.
+  final bool killSwitch;
+  final List<String> killSwitchApplied;
+
   List<String> of(String path) => perApp[path.toLowerCase()] ?? const [];
 
-  AppRoutingRules withShared(List<String> values) =>
-      AppRoutingRules(shared: values, perApp: perApp);
+  AppRoutingRules copyWith({
+    List<String>? shared,
+    Map<String, List<String>>? perApp,
+    List<String>? folders,
+    List<String>? publishers,
+    bool? killSwitch,
+    List<String>? killSwitchApplied,
+  }) => AppRoutingRules(
+    shared: shared ?? this.shared,
+    perApp: perApp ?? this.perApp,
+    folders: folders ?? this.folders,
+    publishers: publishers ?? this.publishers,
+    killSwitch: killSwitch ?? this.killSwitch,
+    killSwitchApplied: killSwitchApplied ?? this.killSwitchApplied,
+  );
 
-  AppRoutingRules withApp(String path, List<String> values) =>
-      AppRoutingRules(
-        shared: shared,
-        perApp: {
-          for (final entry in perApp.entries)
-            if (entry.key != path.toLowerCase()) entry.key: entry.value,
-          if (values.isNotEmpty) path.toLowerCase(): values,
-        },
-      );
+  AppRoutingRules withShared(List<String> values) => copyWith(shared: values);
 
-  Map<String, Object?> toJson() => {'shared': shared, 'perApp': perApp};
+  AppRoutingRules withApp(String path, List<String> values) => copyWith(
+    perApp: {
+      for (final entry in perApp.entries)
+        if (entry.key != path.toLowerCase()) entry.key: entry.value,
+      if (values.isNotEmpty) path.toLowerCase(): values,
+    },
+  );
+
+  Map<String, Object?> toJson() => {
+    'shared': shared,
+    'perApp': perApp,
+    'folders': folders,
+    'publishers': publishers,
+    'killSwitch': killSwitch,
+    'killSwitchApplied': killSwitchApplied,
+  };
+
+  /// What the Core reads; the kill switch lives in the firewall instead.
+  String get coreSignature => json.encode({
+    'shared': shared,
+    'perApp': perApp,
+    'folders': folders,
+    'publishers': publishers,
+  });
 
   static AppRoutingRules fromJson(Map<String, Object?> json) {
     List<String> strings(Object? value) => [
@@ -39,6 +85,10 @@ class AppRoutingRules {
     ];
     final perApp = json['perApp'];
     return AppRoutingRules(
+      folders: strings(json['folders']),
+      publishers: strings(json['publishers']),
+      killSwitch: json['killSwitch'] == true,
+      killSwitchApplied: strings(json['killSwitchApplied']),
       shared: strings(json['shared']),
       perApp: {
         if (perApp is Map)

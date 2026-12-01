@@ -5,6 +5,7 @@ package core
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -73,7 +74,55 @@ func matchAppPath(apps []appRoute, path string) (string, string, bool) {
 			return app.name, appMatchFolder, true
 		}
 	}
+	for _, app := range apps {
+		if app.publisher != "" && strings.Contains(strings.ToLower(companyOf(path)), app.publisher) {
+			return app.name, appMatchPublisher, true
+		}
+	}
 	return "", "", false
+}
+
+// --- Publishers ---------------------------------------------------------------
+
+var companies sync.Map // lower-case path -> company name
+
+// companyOf is the CompanyName in an executable's version resource: what
+// Explorer shows as its publisher. Read once per path.
+func companyOf(path string) string {
+	key := strings.ToLower(path)
+	if company, ok := companies.Load(key); ok {
+		return company.(string)
+	}
+	company := readCompany(path)
+	companies.Store(key, company)
+	return company
+}
+
+func readCompany(path string) string {
+	size, err := windows.GetFileVersionInfoSize(path, nil)
+	if err != nil || size == 0 {
+		return ""
+	}
+	info := make([]byte, size)
+	if err := windows.GetFileVersionInfo(path, 0, size, unsafe.Pointer(&info[0])); err != nil {
+		return ""
+	}
+	var translations unsafe.Pointer
+	var length uint32
+	codes := []string{"040904b0", "040904e4", "041904b0", "000004b0"}
+	if windows.VerQueryValue(unsafe.Pointer(&info[0]), `\VarFileInfo\Translation`, unsafe.Pointer(&translations), &length) == nil && length >= 4 {
+		pair := unsafe.Slice((*uint16)(translations), 2)
+		codes = append([]string{fmt.Sprintf("%04x%04x", pair[0], pair[1])}, codes...)
+	}
+	for _, code := range codes {
+		var value unsafe.Pointer
+		var chars uint32
+		block := `\StringFileInfo\` + code + `\CompanyName`
+		if windows.VerQueryValue(unsafe.Pointer(&info[0]), block, unsafe.Pointer(&value), &chars) == nil && chars > 0 {
+			return strings.TrimSpace(windows.UTF16ToString(unsafe.Slice((*uint16)(value), chars)))
+		}
+	}
+	return ""
 }
 
 // Deep enough for launcher → app → helper → renderer chains.

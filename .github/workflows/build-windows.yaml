@@ -4,13 +4,10 @@ name: build-windows
 # (dart setup.dart windows): the installer and portable archive land in the
 # run's artifacts.
 
+# Started by hand only (Actions → build-windows → Run workflow): a push
+# saves work without spending a build on it.
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - windows-app-routing
-    paths-ignore:
-      - '**.md'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

@@ -322,12 +322,19 @@ class CoreController {
     required List<String> apps,
     List<String> exceptions = const [],
     Map<String, List<String>> appExceptions = const {},
+    List<String> folders = const [],
+    List<String> publishers = const [],
   }) => _interface.setAppRouting(
     enable: enable,
     apps: apps,
     exceptions: exceptions,
     appExceptions: appExceptions,
+    folders: folders,
+    publishers: publishers,
   );
+
+  Future<Map<String, Object?>> checkAppExit(String app) =>
+      _interface.checkAppExit(app);
 
   Future<List<Map<String, Object?>>> getAppRoutingMatches() =>
       _interface.getAppRoutingMatches();

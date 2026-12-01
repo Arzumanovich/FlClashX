@@ -1040,6 +1040,8 @@ class SetupAction extends _$SetupAction {
               apps: access.acceptList,
               exceptions: rules.shared,
               appExceptions: rules.perApp,
+              folders: rules.folders,
+              publishers: rules.publishers,
             );
           }
           final String message;

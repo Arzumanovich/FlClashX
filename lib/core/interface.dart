@@ -90,11 +90,17 @@ mixin CoreInterface {
     required List<String> apps,
     List<String> exceptions = const [],
     Map<String, List<String>> appExceptions = const {},
+    List<String> folders = const [],
+    List<String> publishers = const [],
   });
 
   /// The executables the Core sent each chosen app's way, and why
   /// (core/app_routing.go, AppRoutingMatch).
   Future<List<Map<String, Object?>>> getAppRoutingMatches();
+
+  /// Where [app]'s traffic comes out, and the machine's own address
+  /// (core/app_exit.go, AppExit).
+  Future<Map<String, Object?>> checkAppExit(String app);
 
   Future<List<ExternalProvider>> getExternalProviders();
 
@@ -648,6 +654,8 @@ abstract class CoreHandlerInterface with CoreInterface {
     required List<String> apps,
     List<String> exceptions = const [],
     Map<String, List<String>> appExceptions = const {},
+    List<String> folders = const [],
+    List<String> publishers = const [],
   }) async {
     return await _invokeMethod<bool>(
           method: CoreMethod.setAppRouting,
@@ -656,9 +664,21 @@ abstract class CoreHandlerInterface with CoreInterface {
             'apps': apps,
             'exceptions': exceptions,
             'app-exceptions': appExceptions,
+            'folders': folders,
+            'publishers': publishers,
           },
         ) ??
         false;
+  }
+
+  @override
+  Future<Map<String, Object?>> checkAppExit(String app) async {
+    final result = await _invokeMethod<Map<String, dynamic>>(
+      method: CoreMethod.checkAppExit,
+      arguments: {'app': app},
+      timeout: const Duration(seconds: 30),
+    );
+    return result?.cast<String, Object?>() ?? const {};
   }
 
   @override
