@@ -38,6 +38,9 @@ env:
 jobs:
   ios:
     name: iOS (unsigned)
+    # A push builds only when its commit message asks with [build], as on
+    # Windows; a merge or a docs change does not start a 35-minute run.
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[build]')
     # The arm64 macOS pools (macos-15, macos-26) are often out of capacity, and
     # a job nobody picks up is dropped after 15 minutes. Nothing here needs an
     # arm64 host: gomobile, cargo and Xcode all cross-compile for the device.

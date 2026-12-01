@@ -7,6 +7,11 @@ name: testflight-ios
 
 on:
   workflow_dispatch:
+    inputs:
+      upload:
+        description: Upload to TestFlight (off - sign and export only)
+        type: boolean
+        default: false
   push:
     tags:
       - 'ios-v*'
@@ -20,6 +25,11 @@ env:
   GO_VERSION: '1.27.1'
   FLCLASH_BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID || 'com.romanoganesyan.flclashx' }}
   IOS_TEAM_ID: ${{ vars.IOS_TEAM_ID || '326ZXBX5D9' }}
+  # No widget extension: its bundle id (<id>.Widgets) has no App ID and
+  # profile yet, and the export would refuse an unsigned bundle.
+  FLCLASH_WIDGETS: '0'
+  # A tag always uploads; a run by hand only when asked.
+  UPLOAD: ${{ (github.event_name == 'push' || inputs.upload) && '1' || '0' }}
 
 jobs:
   testflight:
@@ -134,7 +144,7 @@ jobs:
           fi
           tail -n 5 build.log
 
-      - name: Sign and upload to TestFlight
+      - name: Sign (and upload to TestFlight)
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
@@ -148,4 +158,8 @@ jobs:
       - name: Summary
         run: |
           version=$(sed -n 's/^version: *\([^+]*\).*/\1/p' pubspec.yaml)
-          echo "Uploaded FlClashX $version ($BUILD_NUMBER) to TestFlight." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$UPLOAD" = 1 ]; then
+            echo "Uploaded FlClashX $version ($BUILD_NUMBER) to TestFlight." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Signed FlClashX $version ($BUILD_NUMBER) for the App Store; not uploaded." >> "$GITHUB_STEP_SUMMARY"
+          fi
