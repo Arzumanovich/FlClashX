@@ -96,6 +96,15 @@ class _AppRoutingManagerState extends ConsumerState<AppRoutingManager> {
 
   Set<String> _runningApps = {};
   var _autoStarted = false;
+
+  /// The VPN was turned off by hand while a chosen app ran: automatic
+  /// connecting waits until every chosen app has closed, or the VPN is turned
+  /// on by hand again. A manual off is final.
+  var _stoppedByHand = false;
+
+  /// Set around the starts and stops this manager makes itself, so the
+  /// listener can tell them from the user's.
+  var _ownRunChange = false;
   DateTime? _lastSeenRunning;
   String? _lastNode;
   var _failures = 0;
@@ -147,6 +156,12 @@ class _AppRoutingManagerState extends ConsumerState<AppRoutingManager> {
     linkManager.runViaVpnHandler = (path) => unawaited(_runViaVpn(path));
     appRoutingCheckRunner = () => runAppRoutingCheck();
     ref.listenManual(isStartProvider, (prev, next) {
+      if (prev != next && prev != null && !_ownRunChange) {
+        // Off by hand: no automatic start until the apps close. On by hand:
+        // the next automatic stop is the user's choice to make, not ours.
+        _stoppedByHand = !next;
+        _autoStarted = false;
+      }
       if (prev == false && next) {
         unawaited(_onConnected());
       } else if (prev == true && !next) {
@@ -319,15 +334,20 @@ class _AppRoutingManagerState extends ConsumerState<AppRoutingManager> {
     _runningApps = apps;
     if (apps.isNotEmpty) {
       _lastSeenRunning = DateTime.now();
+    } else {
+      _stoppedByHand = false;
     }
     if (!_on(AppRoutingFeature.autoConnect)) {
       _autoStarted = false;
       return;
     }
     final setup = ref.read(setupActionProvider.notifier);
-    if (apps.isNotEmpty && !_running && !setup.isChangingRun) {
+    if (apps.isNotEmpty &&
+        !_running &&
+        !_stoppedByHand &&
+        !setup.isChangingRun) {
       _autoStarted = true;
-      await globalState.safeRun(
+      await _ownRun(
         () => setup.setRunning(true, initialize: !ref.read(initProvider)),
       );
     } else if (apps.isEmpty &&
@@ -337,7 +357,19 @@ class _AppRoutingManagerState extends ConsumerState<AppRoutingManager> {
         DateTime.now().difference(_lastSeenRunning ?? DateTime(0)) >
             const Duration(seconds: 15)) {
       _autoStarted = false;
-      await globalState.safeRun(() => setup.setRunning(false));
+      await _ownRun(() => setup.setRunning(false));
+    }
+  }
+
+  Future<void> _ownRun(Future<bool> Function() change) async {
+    _ownRunChange = true;
+    try {
+      await globalState.safeRun(change);
+    } finally {
+      // The provider settles right after the call; give its listener the
+      // flag first.
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      _ownRunChange = false;
     }
   }
 
