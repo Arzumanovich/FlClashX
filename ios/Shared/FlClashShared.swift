@@ -4,9 +4,34 @@ import Foundation
 /// share, where the extension's core keeps its files, the journal the app
 /// leaves for the extension to boot from, and the IPC message format.
 enum FlClashShared {
-    /// Set per build from the APP_GROUP_ID build setting (see Info.plist).
-    static var appGroup: String {
-        Bundle.main.object(forInfoDictionaryKey: "FlClashAppGroup") as? String ?? ""
+    /// The group this process is actually entitled to. A build re-signed under
+    /// another team carries that team's group in its signature, not the one
+    /// the APP_GROUP_ID build setting put in Info.plist, so the signature is
+    /// asked first; the configured name and group.<app bundle id> follow.
+    static let appGroup: String = {
+        var candidates = AppSignature.applicationGroups()
+        if let configured = Bundle.main.object(forInfoDictionaryKey: "FlClashAppGroup") as? String,
+           !configured.isEmpty, !configured.hasPrefix("$(") {
+            candidates.append(configured)
+        }
+        if let appIdentifier = containingAppBundleIdentifier {
+            candidates.append("group.\(appIdentifier)")
+        }
+        let fileManager = FileManager.default
+        return candidates.first {
+            fileManager.containerURL(forSecurityApplicationGroupIdentifier: $0) != nil
+        } ?? candidates.first ?? ""
+    }()
+
+    /// The app's bundle identifier, from the app or from its extension (which
+    /// lives in the app's PlugIns folder).
+    private static var containingAppBundleIdentifier: String? {
+        let bundleURL = Bundle.main.bundleURL
+        guard bundleURL.pathExtension == "appex" else {
+            return Bundle.main.bundleIdentifier
+        }
+        let appURL = bundleURL.deletingLastPathComponent().deletingLastPathComponent()
+        return Bundle(url: appURL)?.bundleIdentifier
     }
 
     static var containerURL: URL? {
@@ -157,5 +182,122 @@ extension Dictionary where Key == String, Value == Any {
             return nil
         }
         return String(data: data, encoding: .utf8)
+    }
+}
+
+/// Reads this process's entitlements from its own code signature: the
+/// executable's LC_CODE_SIGNATURE superblob carries them as an XML plist. iOS
+/// has no public API that returns them, and Info.plist only says what the build
+/// meant to be signed with.
+enum AppSignature {
+    private static let applicationGroupsKey = "com.apple.security.application-groups"
+
+    static func applicationGroups() -> [String] {
+        entitlements()?[applicationGroupsKey] as? [String] ?? []
+    }
+
+    static func entitlements() -> [String: Any]? {
+        // Mapped, not read: the extension's executable carries the Go core
+        // and is larger than its whole memory allowance.
+        guard let url = Bundle.main.executableURL,
+              let data = try? Data(contentsOf: url, options: .alwaysMapped),
+              let slice = arm64Slice(data),
+              let signature = codeSignature(data, slice: slice),
+              let xml = entitlementsBlob(data, superblob: signature)
+        else {
+            return nil
+        }
+        return try? PropertyListSerialization.propertyList(from: xml, format: nil) as? [String: Any]
+    }
+
+    private static let fatMagic: UInt32 = 0xCAFE_BABE
+    private static let machMagic64: UInt32 = 0xFEED_FACF
+    private static let cpuTypeARM64: UInt32 = 0x0100_000C
+    private static let loadCommandCodeSignature: UInt32 = 0x1D
+    private static let superblobMagic: UInt32 = 0xFADE_0CC0
+    private static let entitlementsMagic: UInt32 = 0xFADE_7171
+    private static let entitlementsSlot: UInt32 = 5
+
+    /// The offset of the 64-bit Mach-O image: the file itself, or its arm64
+    /// slice in a universal binary.
+    private static func arm64Slice(_ data: Data) -> Int? {
+        if data.uint32(at: 0, bigEndian: false) == machMagic64 {
+            return 0
+        }
+        guard data.uint32(at: 0, bigEndian: true) == fatMagic,
+              let count = data.uint32(at: 4, bigEndian: true)
+        else {
+            return nil
+        }
+        for index in 0..<Int(count) {
+            let entry = 8 + index * 20
+            if data.uint32(at: entry, bigEndian: true) == cpuTypeARM64,
+               let offset = data.uint32(at: entry + 8, bigEndian: true) {
+                return Int(offset)
+            }
+        }
+        return nil
+    }
+
+    /// The absolute file range of the image's code signature superblob.
+    private static func codeSignature(_ data: Data, slice: Int) -> Range<Int>? {
+        guard data.uint32(at: slice, bigEndian: false) == machMagic64,
+              let count = data.uint32(at: slice + 16, bigEndian: false)
+        else {
+            return nil
+        }
+        var command = slice + 32
+        for _ in 0..<count {
+            guard let kind = data.uint32(at: command, bigEndian: false),
+                  let size = data.uint32(at: command + 4, bigEndian: false), size >= 8
+            else {
+                return nil
+            }
+            if kind == loadCommandCodeSignature,
+               let offset = data.uint32(at: command + 8, bigEndian: false),
+               let length = data.uint32(at: command + 12, bigEndian: false) {
+                let start = slice + Int(offset)
+                let end = start + Int(length)
+                return end <= data.count ? start..<end : nil
+            }
+            command += Int(size)
+        }
+        return nil
+    }
+
+    private static func entitlementsBlob(_ data: Data, superblob: Range<Int>) -> Data? {
+        let base = superblob.lowerBound
+        guard data.uint32(at: base, bigEndian: true) == superblobMagic,
+              let count = data.uint32(at: base + 8, bigEndian: true)
+        else {
+            return nil
+        }
+        for index in 0..<Int(count) {
+            let entry = base + 12 + index * 8
+            guard data.uint32(at: entry, bigEndian: true) == entitlementsSlot,
+                  let offset = data.uint32(at: entry + 4, bigEndian: true)
+            else {
+                continue
+            }
+            let blob = base + Int(offset)
+            guard data.uint32(at: blob, bigEndian: true) == entitlementsMagic,
+                  let length = data.uint32(at: blob + 4, bigEndian: true), length > 8,
+                  blob + Int(length) <= superblob.upperBound
+            else {
+                return nil
+            }
+            return data.subdata(in: (blob + 8)..<(blob + Int(length)))
+        }
+        return nil
+    }
+}
+
+private extension Data {
+    func uint32(at offset: Int, bigEndian: Bool) -> UInt32? {
+        guard offset >= 0, offset + 4 <= count else { return nil }
+        let start = startIndex + offset
+        let value = self[start..<start + 4].reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+        // The bytes were read most significant first.
+        return bigEndian ? value : value.byteSwapped
     }
 }

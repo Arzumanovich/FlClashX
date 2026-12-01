@@ -255,7 +255,12 @@ final class CorePlugin: NSObject {
             return
         }
         guard FlClashShared.containerURL != nil else {
-            showStartFailure("App Group unavailable: \(FlClashShared.appGroup). Check signing and App Groups entitlement.")
+            let signed = AppSignature.applicationGroups()
+            showStartFailure(
+                "App Group unavailable: \(FlClashShared.appGroup). "
+                    + "Signed with: \(signed.isEmpty ? "no App Groups" : signed.joined(separator: ", ")). "
+                    + "Check signing and App Groups entitlement."
+            )
             completion(false)
             return
         }
