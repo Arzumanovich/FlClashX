@@ -57,3 +57,9 @@ func StartIOSTun(fd int32, stack, address, dns, options string) bool {
 	}
 	return core.StartTun(noHostCallbacks{}, owned, stack, address, dns, options)
 }
+
+// ConnectionHosts lists the open connections as "id<TAB>host" lines, for the
+// extension's daily summary.
+func ConnectionHosts() string {
+	return core.ConnectionHosts()
+}

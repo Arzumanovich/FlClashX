@@ -77,6 +77,8 @@ enum TunnelMessage: UInt8 {
     /// No payload. Reply: the queued core events, each as a big-endian
     /// UInt32 length followed by that many bytes.
     case pollEvents = 2
+    /// No payload: features.json changed. No reply.
+    case featuresChanged = 3
 
     static func encode(_ kind: TunnelMessage, _ payload: Data = Data()) -> Data {
         var data = Data([kind.rawValue])

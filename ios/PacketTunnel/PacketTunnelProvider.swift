@@ -13,6 +13,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var listening = false
     private var pathMonitor: NWPathMonitor?
     private var lastPathSignature: String?
+    private var features = FeatureSettings.load()
+    private var monitor: TunnelMonitor?
 
     /// Event batches kept for a poll; the oldest go first once it is full.
     private static let maxQueuedEvents = 256
@@ -32,7 +34,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             completionHandler(TunnelError.message("Open FlClashX and pick a profile first."))
             return
         }
-        let vpn = VpnSettings(journal.vpnOptions ?? [:])
+        features = FeatureSettings.load()
+        // Written again here: a start from Settings or On Demand runs no app.
+        features.saveGuard()
+        let vpn = VpnSettings(journal.vpnOptions ?? [:], features: features)
         setTunnelNetworkSettings(vpn.networkSettings()) { [weak self] error in
             guard let self else { return }
             if let error {
@@ -84,6 +89,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
         startPathMonitor()
         log("tunnel up (fd \(fd), stack \(vpn.stack))")
+        let monitor = TunnelMonitor(features: features) { [weak self] in self?.log($0) }
+        monitor.start(ipv6: vpn.ipv6)
+        self.monitor = monitor
         return nil
     }
 
@@ -105,6 +113,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         completionHandler: @escaping () -> Void
     ) {
         log("stop: reason \(reason.rawValue)")
+        monitor?.stop()
+        monitor = nil
+        notifyStop(reason)
         pathMonitor?.cancel()
         pathMonitor = nil
         CoreBridge.setEventListener(nil)
@@ -126,6 +137,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             CoreBridge.invoke(call) { completionHandler?($0) }
         case .pollEvents:
             completionHandler?(drainEvents())
+        case .featuresChanged:
+            features = FeatureSettings.load()
+            monitor?.update(features)
+            completionHandler?(nil)
         }
     }
 
@@ -199,6 +214,23 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         pathMonitor = monitor
     }
 
+    // MARK: Notifications
+
+    /// The user's own stop, or a configuration they changed, says nothing;
+    /// the rest is the tunnel dropping under them.
+    private func notifyStop(_ reason: NEProviderStopReason) {
+        guard features.notifyDrop else { return }
+        let quiet: Set<NEProviderStopReason> = [
+            .userInitiated, .providerDisabled, .configurationDisabled, .configurationRemoved,
+            .superceded, .userLogout, .userSwitch, .appUpdate, .sleep,
+        ]
+        guard !quiet.contains(reason) else { return }
+        let body = features.killSwitch
+            ? L10n.text("Kill switch держит трафик, пока VPN не поднимется.", "The kill switch holds traffic until the VPN is back.")
+            : L10n.text("Трафик идёт без VPN. Причина: \(reason.rawValue).", "Traffic is going out without the VPN. Reason: \(reason.rawValue).")
+        Notifier.post(id: "flclashx.drop", title: L10n.text("VPN отключился", "VPN disconnected"), body: body)
+    }
+
     // MARK: Helpers
 
     private func tunnelFileDescriptor() -> Int32? {
@@ -211,7 +243,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private func log(_ message: String) {
         NSLog("FlClashX tunnel: %@", message)
-        guard let url = FlClashShared.extensionLogURL else { return }
+        // "No logs": nothing about the tunnel's work stays on the device.
+        guard !features.noLogs, let url = FlClashShared.extensionLogURL else { return }
         let line = "\(ISO8601DateFormatter().string(from: Date())) \(message)\n"
         guard let data = line.data(using: .utf8) else { return }
         if let handle = try? FileHandle(forWritingTo: url) {
@@ -250,10 +283,14 @@ struct VpnSettings {
     let excludesAllRoutes: Bool
     let mtu: Int
     let congestionController: String
+    /// Leak protection: every DNS query goes to the core, and IPv6 is claimed
+    /// by the tunnel even when it is off, so it is dropped rather than leaked.
+    let leakProtection: Bool
 
-    init(_ json: [String: Any]) {
+    init(_ json: [String: Any], features: FeatureSettings = FeatureSettings()) {
+        leakProtection = features.leakProtection
         ipv6 = json["ipv6"] as? Bool ?? false
-        dnsHijacking = json["dnsHijacking"] as? Bool ?? false
+        dnsHijacking = (json["dnsHijacking"] as? Bool ?? false) || features.leakProtection
         systemProxy = json["systemProxy"] as? Bool ?? false
         port = json["port"] as? Int ?? 0
         bypassDomain = json["bypassDomain"] as? [String] ?? []
@@ -309,6 +346,14 @@ struct VpnSettings {
                 networkPrefixLengths: [NSNumber(value: FlClashShared.ipv6Prefix)]
             )
             ipv6Settings.includedRoutes = usesDefaultRoutes ? [NEIPv6Route.default()] : routes6()
+            settings.ipv6Settings = ipv6Settings
+        } else if leakProtection {
+            // The core has no IPv6 address and drops what arrives.
+            let ipv6Settings = NEIPv6Settings(
+                addresses: [FlClashShared.ipv6Address],
+                networkPrefixLengths: [NSNumber(value: FlClashShared.ipv6Prefix)]
+            )
+            ipv6Settings.includedRoutes = [NEIPv6Route.default()]
             settings.ipv6Settings = ipv6Settings
         }
 

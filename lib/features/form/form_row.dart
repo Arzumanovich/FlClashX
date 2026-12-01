@@ -239,6 +239,9 @@ class FormRowSecretTextField extends StatefulWidget {
   final ValueChanged<String>? onChanged;
   final ValueChanged<String>? onFieldSubmitted;
 
+  /// Asked before the text is shown; false keeps it hidden.
+  final Future<bool> Function()? beforeReveal;
+
   const FormRowSecretTextField({
     super.key,
     required this.controller,
@@ -248,6 +251,7 @@ class FormRowSecretTextField extends StatefulWidget {
     this.inputFormatters,
     this.onChanged,
     this.onFieldSubmitted,
+    this.beforeReveal,
   });
 
   @override
@@ -283,7 +287,14 @@ class _FormRowSecretTextFieldState extends State<FormRowSecretTextField> {
                 ? appLocalizations.showPassword
                 : appLocalizations.hidePassword,
             icon: GlyphIcon(_obscure ? AppGlyphs.eye : AppGlyphs.eyeOff),
-            onPressed: () {
+            onPressed: () async {
+              final beforeReveal = widget.beforeReveal;
+              if (_obscure && beforeReveal != null && !await beforeReveal()) {
+                return;
+              }
+              if (!mounted) {
+                return;
+              }
               setState(() {
                 _obscure = !_obscure;
               });

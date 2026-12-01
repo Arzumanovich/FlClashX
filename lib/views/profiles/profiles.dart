@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
+import 'package:fl_clash/features/ios/ios_features.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/state.dart';
@@ -254,7 +255,10 @@ class _ProfilesGridState extends ConsumerState<_ProfilesGrid> {
               key: ValueKey(profile.id),
               profile: profile,
               groupValue: widget.currentProfileId,
-              onChanged: (profileId) {
+              onChanged: (profileId) async {
+                if (!await iosAuthorizeChange()) {
+                  return;
+                }
                 ref.read(currentProfileIdProvider.notifier).value = profileId;
               },
             );
@@ -358,6 +362,9 @@ class ProfileItem extends ConsumerWidget {
   }
 
   Future<void> _handleCopyLink(BuildContext context) async {
+    if (!await iosAuthorizeSecret()) {
+      return;
+    }
     await Clipboard.setData(ClipboardData(text: profile.url));
     if (context.mounted) {
       context.showNotifier(
@@ -477,8 +484,11 @@ class ProfileItem extends ConsumerWidget {
               CommonPopupMenuItem(
                 glyph: AppGlyphs.qrCode,
                 label: appLocalizations.qrcode,
-                onPressed: () {
-                  dialogs.showQrCode(
+                onPressed: () async {
+                  if (!await iosAuthorizeSecret()) {
+                    return;
+                  }
+                  await dialogs.showQrCode(
                     title: profile.realLabel,
                     data: profile.url,
                     message: appLocalizations.shareQrcodeTip,

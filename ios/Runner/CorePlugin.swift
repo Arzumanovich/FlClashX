@@ -53,6 +53,8 @@ final class CorePlugin: NSObject {
     private var polling = false
     private var logging = false
     private var hostActive: Any?
+    private var features = FeatureSettings.load()
+    private var activityTimer: Timer?
 
     private var tunnelSession: NETunnelProviderSession? {
         guard let session = manager?.connection as? NETunnelProviderSession,
@@ -115,6 +117,25 @@ final class CorePlugin: NSObject {
             }
         case "shutdown":
             result(true)
+        case "getIosFeatures":
+            result(Self.jsonText(FeatureSettings.load()))
+        case "setIosFeatures":
+            setFeatures(call.arguments as? String)
+            result("")
+        case "authenticate":
+            Authenticator.authenticate(reason: call.arguments as? String ?? "FlClashX") { result($0) }
+        case "getIosStatus":
+            result(Self.jsonText(TunnelStatus.load()))
+        case "getExitHistory":
+            result(Self.jsonText(ExitHistory.load()))
+        case "getDailySummary":
+            let days = DailySummary.all().map { ["day": $0.day, "counts": $0.counts] as [String: Any] }
+            let data = try? JSONSerialization.data(withJSONObject: days)
+            result(data.flatMap { String(data: $0, encoding: .utf8) } ?? "[]")
+        case "clearIosHistory":
+            ExitHistory.clear()
+            DailySummary.clear()
+            result("")
         case "getRunTime":
             if let date = manager?.connection.connectedDate, manager?.connection.status == .connected {
                 result(Int(date.timeIntervalSince1970 * 1000))
@@ -123,6 +144,73 @@ final class CorePlugin: NSObject {
             }
         default:
             result(FlutterMethodNotImplemented)
+        }
+    }
+
+    // MARK: iOS features
+
+    private static func jsonText<T: Encodable>(_ value: T) -> String {
+        guard let data = try? JSONEncoder.flclash.encode(value) else { return "" }
+        return String(data: data, encoding: .utf8) ?? ""
+    }
+
+    private func setFeatures(_ arguments: String?) {
+        guard let data = arguments?.data(using: .utf8),
+              let next = try? JSONDecoder().decode(FeatureSettings.self, from: data)
+        else {
+            return
+        }
+        let previous = features
+        features = next
+        next.save()
+        if next.notifyDrop && !previous.notifyDrop {
+            Notifier.requestAuthorization()
+        }
+        if next.noLogs {
+            ExitHistory.clear()
+            DailySummary.clear()
+            if let url = FlClashShared.extensionLogURL {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+        if let session = tunnelSession {
+            try? session.sendProviderMessage(TunnelMessage.encode(.featuresChanged)) { _ in }
+        }
+        // The kill switch lives in the VPN configuration; the tunnel picks it
+        // up at its next start, which Flutter asks for.
+        if next.killSwitch != previous.killSwitch, let manager,
+           let configuration = manager.protocolConfiguration {
+            applyKillSwitch(configuration)
+            manager.saveToPreferences { error in
+                if let error {
+                    NSLog("FlClashX: saving the kill switch failed: %@", error.localizedDescription)
+                }
+            }
+        }
+        syncLiveActivity()
+    }
+
+    private func applyKillSwitch(_ configuration: NEVPNProtocol) {
+        configuration.includeAllNetworks = features.killSwitch
+        // AirDrop, AirPlay and the printer stay reachable with it on.
+        configuration.excludeLocalNetworks = true
+    }
+
+    private func syncLiveActivity() {
+        let connected = manager?.connection.status == .connected
+        LiveActivityController.sync(connected: connected, features: features)
+        if connected && features.liveActivity {
+            guard activityTimer == nil else { return }
+            activityTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
+                guard let self else { return }
+                LiveActivityController.sync(
+                    connected: self.manager?.connection.status == .connected,
+                    features: self.features
+                )
+            }
+        } else {
+            activityTimer?.invalidate()
+            activityTimer = nil
         }
     }
 
@@ -217,12 +305,14 @@ final class CorePlugin: NSObject {
                 ?? NETunnelProviderProtocol()
             let needsSave = self.manager == nil || !manager.isEnabled
                 || configuration.providerBundleIdentifier != self.providerBundleIdentifier
+                || configuration.includeAllNetworks != self.features.killSwitch
             guard needsSave else {
                 completion(manager, nil)
                 return
             }
             configuration.providerBundleIdentifier = self.providerBundleIdentifier
             configuration.serverAddress = "FlClashX"
+            self.applyKillSwitch(configuration)
             manager.protocolConfiguration = configuration
             manager.localizedDescription = "FlClashX"
             manager.isEnabled = true
@@ -364,6 +454,9 @@ final class CorePlugin: NSObject {
         } else if status != .connected {
             stopPolling()
         }
+        if status != previous, status == .connected || status == .disconnected || status == .invalid {
+            syncLiveActivity()
+        }
         let wasRunning = previous == .connected || previous == .connecting || previous == .reasserting
         if wasRunning, status == .disconnected || status == .invalid {
             serviceChannel.invokeMethod("stopped", arguments: commandRevision)
@@ -442,6 +535,10 @@ final class CorePlugin: NSObject {
     /// Records a state change for the extension; returns the call to send it,
     /// when that differs from the app core's.
     private func record(_ method: String, _ arguments: Any?, json: [String: Any]) -> String? {
+        // The tunnel records its own picks (failover, auto-select) on disk.
+        if let onDisk = TunnelJournal.load() {
+            journal.picks = onDisk.picks
+        }
         switch method {
         case "setupConfig":
             guard let params = arguments as? [String: Any] else { return nil }
