@@ -56,6 +56,7 @@ enum CoreMethod {
   watchRoute,
   checkRoutes,
   getTunFailed,
+  setAppRouting,
 }
 
 class CoreMethodCall {

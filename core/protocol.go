@@ -69,6 +69,7 @@ const (
 	watchRouteMethod               CoreMethod = "watchRoute"
 	checkRoutesMethod              CoreMethod = "checkRoutes"
 	getTunFailedMethod             CoreMethod = "getTunFailed"
+	setAppRoutingMethod            CoreMethod = "setAppRouting"
 )
 
 type MessageType string

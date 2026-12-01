@@ -1030,6 +1030,14 @@ class SetupAction extends _$SetupAction {
           if (profileId != null) {
             await appPath.ensureProviderDirs(profileId);
           }
+          if (system.isWindows) {
+            // The Core folds the app list into the config it loads next.
+            final access = ref.read(vpnSettingProvider).accessControlProps;
+            await _core.setAppRouting(
+              enable: access.enable,
+              apps: access.acceptList,
+            );
+          }
           final String message;
           try {
             message = await _core.setupConfig(

@@ -83,6 +83,13 @@ mixin CoreInterface {
 
   Future<bool> getTunFailed();
 
+  /// Only [apps] (executable paths) go through the profile, everything else
+  /// DIRECT; takes effect with the next setupConfig.
+  Future<bool> setAppRouting({
+    required bool enable,
+    required List<String> apps,
+  });
+
   Future<List<ExternalProvider>> getExternalProviders();
 
   Future<ExternalProvider?> getExternalProvider(String externalProviderName);
@@ -627,6 +634,18 @@ abstract class CoreHandlerInterface with CoreInterface {
   @override
   Future<bool> getTunFailed() async {
     return await _invokeMethod<bool>(method: CoreMethod.getTunFailed) ?? false;
+  }
+
+  @override
+  Future<bool> setAppRouting({
+    required bool enable,
+    required List<String> apps,
+  }) async {
+    return await _invokeMethod<bool>(
+          method: CoreMethod.setAppRouting,
+          arguments: {'enable': enable, 'apps': apps},
+        ) ??
+        false;
   }
 
   @override

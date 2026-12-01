@@ -329,7 +329,7 @@ func updateConfig(params *UpdateParams) error {
 		general.AllowLan = *params.AllowLan
 	}
 	if params.FindProcessMode != nil {
-		general.FindProcessMode = *params.FindProcessMode
+		general.FindProcessMode = appRoutingFindProcessMode(*params.FindProcessMode)
 		tunnel.SetFindProcessMode(general.FindProcessMode)
 	}
 	if params.TCPConcurrent != nil {

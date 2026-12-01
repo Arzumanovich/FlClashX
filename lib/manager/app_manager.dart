@@ -62,6 +62,25 @@ class _AppStateManagerState extends ConsumerState<AppStateManager>
     });
     ref.listenManual(profileHeadersActionProvider, (_, _) {});
     ref.listenManual(profileSettingsActionProvider, (_, _) {});
+    if (system.isWindows) {
+      // App routing lives in the config the Core loads, so a changed list
+      // needs the profile applied again.
+      ref.listenManual(
+        vpnSettingProvider.select(
+          (state) => (
+            state.accessControlProps.enable,
+            state.accessControlProps.acceptList.join('\n'),
+          ),
+        ),
+        (prev, next) {
+          if (prev != next) {
+            ref
+                .read(setupActionProvider.notifier)
+                .applyProfileDebounce(force: true, silence: true);
+          }
+        },
+      );
+    }
     ref.listenManual(suspendProvider, (prev, next) {
       if (prev != next) {
         ref.read(setupActionProvider.notifier).syncSuspend();

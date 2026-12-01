@@ -317,6 +317,11 @@ class CoreController {
 
   Future<bool> getTunFailed() => _interface.getTunFailed();
 
+  Future<bool> setAppRouting({
+    required bool enable,
+    required List<String> apps,
+  }) => _interface.setAppRouting(enable: enable, apps: apps);
+
   Future<Delay?> getDelay(
     String url,
     String proxyName,

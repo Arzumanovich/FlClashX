@@ -12,6 +12,7 @@ import (
 // chains that would loop. The test URL goes in the other way, onto every
 // group and provider that names none, which is where mihomo reads it.
 func captureProfileExtras(raw *config.RawConfig) {
+	applyAppRouting(raw)
 	captureDescriptions(raw)
 	captureProxyOrder(raw)
 	injectTestURL(raw)

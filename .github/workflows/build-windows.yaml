@@ -1,0 +1,101 @@
+name: build-windows
+
+# A Windows build of a feature branch, packaged the way releases are
+# (dart setup.dart windows): the installer and portable archive land in the
+# run's artifacts.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - windows-app-routing
+    paths-ignore:
+      - '**.md'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FLUTTER_VERSION: '3.50.0'
+  GO_VERSION: '1.27.1'
+
+jobs:
+  windows:
+    name: Windows amd64
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Enable git long paths
+        run: git config --global core.longpaths true
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: |
+            core/go.sum
+            plugins/setup/setup_hooks/lib/src/go_builder.dart
+
+      - name: Test app routing (Go core)
+        working-directory: core
+        # go test also vets the package, Windows-only files included.
+        run: go test -run "AppRouting|EveryCoreMethodConstant" -count=1 .
+
+      - name: Setup Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-release
+          workspaces: |
+            services/helper
+            plugins/rust_api/rust
+          cache-directories: .dart_tool/hooks_runner
+
+      - name: Setup Inno Setup
+        shell: pwsh
+        run: |
+          choco install innosetup -y
+          echo "C:\Program Files (x86)\Inno Setup 6" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      # The branch is written without a local Dart SDK: format here, and show
+      # what changed so it can be committed.
+      - name: Format
+        shell: bash
+        run: |
+          dart format lib test
+          git diff --stat
+          git diff -- lib test > format.patch || true
+
+      - name: Analyze
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Build
+        run: dart setup.dart windows -v
+
+      - name: Upload
+        uses: actions/upload-artifact@v6
+        with:
+          name: FlClashX-windows-amd64
+          path: ./dist
+          if-no-files-found: error
+
+      - name: Upload the format patch
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: format-patch
+          path: format.patch
+          if-no-files-found: ignore
