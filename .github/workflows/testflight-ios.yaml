@@ -1,0 +1,151 @@
+name: testflight-ios
+
+# Builds the iOS app, signs it for the App Store and uploads it to TestFlight.
+# Runs on a tag ios-v* (e.g. ios-v0.6.0) or by hand from the Actions tab.
+# Testers of the internal TestFlight group get the build once Apple has
+# processed it (10-30 minutes). How to release: ios/TESTFLIGHT.md.
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'ios-v*'
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+env:
+  FLUTTER_VERSION: '3.50.0'
+  GO_VERSION: '1.27.1'
+  FLCLASH_BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID || 'com.romanoganesyan.flclashx' }}
+  IOS_TEAM_ID: ${{ vars.IOS_TEAM_ID || '326ZXBX5D9' }}
+
+jobs:
+  testflight:
+    name: iOS → TestFlight
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - name: Check the secrets
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          IOS_DIST_CERT_P12: ${{ secrets.IOS_DIST_CERT_P12 }}
+          IOS_DIST_CERT_PASSWORD: ${{ secrets.IOS_DIST_CERT_PASSWORD }}
+          IOS_PROFILE_APP: ${{ secrets.IOS_PROFILE_APP }}
+          IOS_PROFILE_TUNNEL: ${{ secrets.IOS_PROFILE_TUNNEL }}
+        run: |
+          missing=0
+          for name in ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_P8 IOS_DIST_CERT_P12 IOS_DIST_CERT_PASSWORD IOS_PROFILE_APP IOS_PROFILE_TUNNEL; do
+            if [ -z "${!name}" ]; then echo "::error::Secret $name is not set"; missing=1; fi
+          done
+          exit $missing
+
+      # TestFlight needs a build number above every earlier one: UTC time.
+      - name: Build number
+        run: echo "BUILD_NUMBER=$(date -u +%Y%m%d%H%M)" >> "$GITHUB_ENV"
+
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Xcode
+        run: |
+          xcode=$(ls -d /Applications/Xcode_*.app | grep -v -i beta | sort -V | tail -n 1)
+          echo "Using $xcode"
+          sudo xcode-select -s "$xcode"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: core/go.sum
+
+      - name: Setup Rust
+        working-directory: plugins/rust_api/rust
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal \
+            --target aarch64-apple-ios,aarch64-apple-ios-sim,aarch64-apple-darwin
+          rustc --version
+
+      - name: Setup Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ios
+          workspaces: plugins/rust_api/rust
+          cache-directories: .dart_tool/hooks_runner
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Build the Go core (gomobile)
+        run: ios/scripts/build_core.sh
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      # The Xcode project is generated, then shaped by configure_project.rb;
+      # flutter create keeps every file already under ios/.
+      - name: Generate the Xcode project
+        run: |
+          flutter create --no-pub --platforms=ios --org com.follow --project-name fl_clash .
+          # flutter create also touches files outside ios/: its pub run would
+          # move pubspec.lock past the versions the app is written against.
+          git checkout -- pubspec.lock .metadata
+          git clean -fq -- test/widget_test.dart
+          flutter pub get
+          git status --short
+          gem list -i xcodeproj >/dev/null || sudo gem install xcodeproj --no-document
+          ruby ios/scripts/configure_project.rb
+
+      # The same crate the Flutter build hook compiles, built on its own so a
+      # failure shows rustc's messages, which flutter build hides.
+      - name: Build the Rust library (aarch64-apple-ios)
+        working-directory: plugins/rust_api/rust
+        run: |
+          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_ios="-isysroot $(xcrun --sdk iphoneos --show-sdk-path)"
+          # The deployment target Flutter's build hook passes; without it rustc
+          # links for iOS 10 against C objects built for the SDK's own version.
+          export IPHONEOS_DEPLOYMENT_TARGET=15.0
+          rustup target list --installed
+          cargo build --release --lib --target aarch64-apple-ios 2>&1 | tail -n 150
+          exit "${PIPESTATUS[0]}"
+
+      # Verbose, because on failure flutter build prints only a summary (or a
+      # canned signing hint); the xcodebuild errors are pulled out of the log.
+      - name: Build
+        run: |
+          if ! flutter build ios --release --no-codesign --build-number="$BUILD_NUMBER" -v > build.log 2>&1; then
+            grep -n -E "error:|error \(|: error|requires a development team|requires a provisioning|Signing for|No profiles|code signing" build.log | grep -v "warning:" | head -n 120
+            echo "----- xcodebuild failures -----"
+            grep -n -i -E "\*\* (BUILD|ARCHIVE) FAILED|The following build commands failed|PhaseScriptExecution|CompileSwift|Ld |SwiftCompile|Command .* failed|failed with exit code" build.log | head -n 60
+            echo "----- before the summary -----"
+            line=$(grep -n "Failed to build iOS app" build.log | head -n 1 | cut -d: -f1)
+            sed -n "$(( line > 300 ? line - 300 : 1 )),${line}p" build.log
+            exit 1
+          fi
+          tail -n 5 build.log
+
+      - name: Sign and upload to TestFlight
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          IOS_DIST_CERT_P12: ${{ secrets.IOS_DIST_CERT_P12 }}
+          IOS_DIST_CERT_PASSWORD: ${{ secrets.IOS_DIST_CERT_PASSWORD }}
+          IOS_PROFILE_APP: ${{ secrets.IOS_PROFILE_APP }}
+          IOS_PROFILE_TUNNEL: ${{ secrets.IOS_PROFILE_TUNNEL }}
+        run: ios/scripts/testflight.sh build/ios/iphoneos/Runner.app
+
+      - name: Summary
+        run: |
+          version=$(sed -n 's/^version: *\([^+]*\).*/\1/p' pubspec.yaml)
+          echo "Uploaded FlClashX $version ($BUILD_NUMBER) to TestFlight." >> "$GITHUB_STEP_SUMMARY"
