@@ -8,3 +8,16 @@ package core
 func installAppRoutingResolver(bool) {}
 
 func helperFolder(string) string { return "" }
+
+type runningAppsParams struct {
+	Signatures bool `json:"signatures"`
+}
+
+type killSwitchParams struct {
+	Programs []string `json:"programs"`
+}
+
+// The running-program list and the kill switch are Windows tools.
+func handleGetRunningApps(runningAppsParams) []map[string]any { return []map[string]any{} }
+
+func handleApplyKillSwitch(killSwitchParams) bool { return false }

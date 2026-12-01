@@ -339,6 +339,13 @@ class CoreController {
   Future<List<Map<String, Object?>>> getAppRoutingMatches() =>
       _interface.getAppRoutingMatches();
 
+  Future<List<Map<String, Object?>>> getRunningApps({
+    bool signatures = false,
+  }) => _interface.getRunningApps(signatures: signatures);
+
+  Future<bool> applyKillSwitch(List<String> programs) =>
+      _interface.applyKillSwitch(programs);
+
   Future<Delay?> getDelay(
     String url,
     String proxyName,

@@ -74,84 +74,26 @@ class RunningExecutable {
 }
 
 /// Every running executable with its file details, parents and open
-/// connections, from one PowerShell run: Win32_Process carries the parent and
-/// path that Get-Process lacks.
+/// connections, read by the Core through the Windows API. A PowerShell
+/// script did this before, and antiviruses took it for a trojan surveying
+/// the system.
 Future<List<RunningExecutable>> loadRunningExecutables({
   bool signatures = false,
 }) async {
-  final script = _processScript.replaceAll(
-    '__SIGNATURES__',
-    signatures ? r'$true' : r'$false',
-  );
-  final result = await Process.run(
-    'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-Command', script],
-    stdoutEncoding: utf8,
-  );
-  final output = (result.stdout as String).trim();
-  if (result.exitCode != 0 || output.isEmpty) {
+  final List<Map<String, Object?>> items;
+  try {
+    items = await coreController.getRunningApps(signatures: signatures);
+  } catch (_) {
     return const [];
   }
-  final decoded = jsonDecode(output);
-  final items = decoded is List ? decoded : [decoded];
   final executables = [
-    for (final item in items.whereType<Map>())
-      RunningExecutable.fromJson(item.cast<String, Object?>()),
+    for (final item in items) RunningExecutable.fromJson(item),
   ]..removeWhere((item) => item.path.isEmpty);
   executables.sort(
     (a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()),
   );
   return executables;
 }
-
-const _processScript = r'''
-$ErrorActionPreference = 'SilentlyContinue'
-[Console]::OutputEncoding = [Text.Encoding]::UTF8
-$withSignatures = __SIGNATURES__
-$processes = @(Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name, ExecutablePath, CreationDate)
-$byId = @{}
-foreach ($p in $processes) { $byId[[int]$p.ProcessId] = $p }
-$net = @{}
-foreach ($c in @(Get-NetTCPConnection -State Established)) {
-  if ($c.RemoteAddress -in @('127.0.0.1', '::1', '0.0.0.0', '::')) { continue }
-  $key = [int]$c.OwningProcess
-  if (-not $net.ContainsKey($key)) { $net[$key] = New-Object 'System.Collections.Generic.HashSet[string]' }
-  [void]$net[$key].Add("$($c.RemoteAddress):$($c.RemotePort)")
-}
-$result = foreach ($group in @($processes | Where-Object { $_.ExecutablePath } | Group-Object ExecutablePath)) {
-  $path = $group.Name
-  $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($path)
-  $pids = @($group.Group | ForEach-Object { [int]$_.ProcessId })
-  $parents = @($group.Group | ForEach-Object { $byId[[int]$_.ParentProcessId] } | Where-Object { $_ } | ForEach-Object { $_.Name } | Sort-Object -Unique)
-  $remotes = @($pids | ForEach-Object { if ($net.ContainsKey($_)) { $net[$_] } } | Sort-Object -Unique)
-  $first = $group.Group | Where-Object { $_.CreationDate } | Sort-Object CreationDate | Select-Object -First 1
-  $started = ''
-  if ($first) { $started = $first.CreationDate.ToString('yyyy-MM-dd HH:mm:ss') }
-  $signer = ''
-  if ($withSignatures) {
-    $signature = Get-AuthenticodeSignature -FilePath $path
-    if ($signature.SignerCertificate) {
-      $signer = $signature.SignerCertificate.GetNameInfo('SimpleName', $false) + ' (' + $signature.Status + ')'
-    } elseif ($signature) {
-      $signer = [string]$signature.Status
-    }
-  }
-  [pscustomobject]@{
-    path = $path
-    name = [IO.Path]::GetFileName($path)
-    description = $info.FileDescription
-    company = $info.CompanyName
-    product = $info.ProductName
-    version = $info.FileVersion
-    signer = $signer
-    started = $started
-    pids = $pids
-    parents = $parents
-    remotes = $remotes
-  }
-}
-ConvertTo-Json -InputObject @($result) -Depth 3 -Compress
-''';
 
 /// Where each executable's connections through the core go, by lower-case
 /// path: host (or IP) and port, and the node that carries it.

@@ -59,6 +59,8 @@ enum CoreMethod {
   setAppRouting,
   getAppRoutingMatches,
   checkAppExit,
+  getRunningApps,
+  applyKillSwitch,
 }
 
 class CoreMethodCall {

@@ -98,6 +98,10 @@ mixin CoreInterface {
   /// (core/app_routing.go, AppRoutingMatch).
   Future<List<Map<String, Object?>>> getAppRoutingMatches();
 
+  Future<List<Map<String, Object?>>> getRunningApps({bool signatures = false});
+
+  Future<bool> applyKillSwitch(List<String> programs);
+
   /// Where [app]'s traffic comes out, and the machine's own address
   /// (core/app_exit.go, AppExit).
   Future<Map<String, Object?>> checkAppExit(String app);
@@ -690,6 +694,32 @@ abstract class CoreHandlerInterface with CoreInterface {
       for (final item in result ?? const [])
         if (item is Map) item.cast<String, Object?>(),
     ];
+  }
+
+  @override
+  Future<List<Map<String, Object?>>> getRunningApps({
+    bool signatures = false,
+  }) async {
+    final result = await _invokeMethod<List<dynamic>>(
+      method: CoreMethod.getRunningApps,
+      arguments: {'signatures': signatures},
+      timeout: const Duration(seconds: 60),
+    );
+    return [
+      for (final item in result ?? const [])
+        if (item is Map) item.cast<String, Object?>(),
+    ];
+  }
+
+  @override
+  Future<bool> applyKillSwitch(List<String> programs) async {
+    final result = await _invokeMethod<bool>(
+      method: CoreMethod.applyKillSwitch,
+      arguments: {'programs': programs},
+      // The UAC prompt waits for the user.
+      timeout: const Duration(minutes: 5),
+    );
+    return result ?? false;
   }
 
   @override
