@@ -1,4 +1,5 @@
 export 'announcement.dart';
+export 'app_routing.dart';
 export 'connection_stats.dart';
 export 'connections_table.dart';
 export 'current_outbound.dart';

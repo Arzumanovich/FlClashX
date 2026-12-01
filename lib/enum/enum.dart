@@ -459,7 +459,8 @@ enum DashboardWidget {
   proxyGroups,
   connectionStats,
   intranetIp,
-  memoryInfo;
+  memoryInfo,
+  appRouting(platforms: [SupportPlatform.Windows]);
 
   final List<SupportPlatform> platforms;
 

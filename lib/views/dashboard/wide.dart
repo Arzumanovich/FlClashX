@@ -37,7 +37,8 @@ extension DashboardWidgetWide on DashboardWidget {
     DashboardWidget.intranetIp ||
     DashboardWidget.profiles ||
     DashboardWidget.serviceStatus ||
-    DashboardWidget.memoryInfo => WideRowKind.middle,
+    DashboardWidget.memoryInfo ||
+    DashboardWidget.appRouting => WideRowKind.middle,
     DashboardWidget.connectionStats ||
     DashboardWidget.proxyGroups => WideRowKind.bottom,
   };
@@ -82,6 +83,7 @@ List<DashboardWidget> wideDashboardWidgetsOf(SupportPlatform platform) => [
     DashboardWidget.profiles,
     DashboardWidget.serviceStatus,
     DashboardWidget.memoryInfo,
+    DashboardWidget.appRouting,
     DashboardWidget.connectionStats,
     DashboardWidget.proxyGroups,
   ])

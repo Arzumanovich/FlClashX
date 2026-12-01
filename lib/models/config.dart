@@ -158,7 +158,14 @@ const List<DashboardWidget> defaultDashboardWidgets = [
 /// addable. The field default keeps the shared list because it must be const.
 final List<DashboardWidget> platformDefaultDashboardWidgets = system.isAndroid
     ? _androidDefaultDashboardWidgets
+    : system.isWindows
+    ? _windowsDefaultDashboardWidgets
     : defaultDashboardWidgets;
+
+const _windowsDefaultDashboardWidgets = [
+  ...defaultDashboardWidgets,
+  DashboardWidget.appRouting,
+];
 
 const _androidDefaultDashboardWidgets = [
   DashboardWidget.currentOutbound,
