@@ -128,6 +128,7 @@ const configKey = 'config';
 const systemDnsRecordKey = 'system_dns_record';
 const systemProxyAppliedKey = 'system_proxy_applied';
 const bootRecordKey = 'boot_record';
+const appRoutingRulesKey = 'app_routing_rules';
 const appliedConfigMd5Key = 'applied_config_md5';
 const defaultSystemDnsFallback = '1.1.1.1';
 const repository = 'pluralplay/FlClashX';

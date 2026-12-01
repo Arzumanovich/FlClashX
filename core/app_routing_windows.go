@@ -42,33 +42,38 @@ func resolveRoutedApp(metadata *C.Metadata) (string, error) {
 	if !enabled {
 		return "", errNotAppRouted
 	}
-	if name, ok := matchAppPath(apps, metadata.ProcessPath); ok {
+	if name, reason, ok := matchAppPath(apps, metadata.ProcessPath); ok {
+		recordAppRoutingMatch(name, metadata.ProcessPath, reason)
 		return name, nil
 	}
 	pid, ok := socketOwner(metadata.NetWork.String(), metadata.SrcIP, metadata.SrcPort)
 	if !ok {
 		return "", errNotAppRouted
 	}
-	return routedAncestor(apps, pid)
+	name, err := routedAncestor(apps, pid)
+	if err == nil {
+		recordAppRoutingMatch(name, metadata.ProcessPath, appMatchChild)
+	}
+	return name, err
 }
 
-func matchAppPath(apps []appRoute, path string) (string, bool) {
+func matchAppPath(apps []appRoute, path string) (string, string, bool) {
 	if path == "" {
-		return "", false
+		return "", "", false
 	}
 	lower := strings.ToLower(filepath.Clean(path))
 	base := filepath.Base(path)
 	for _, app := range apps {
 		switch {
 		case app.path != "" && lower == app.path:
-			return app.name, true
+			return app.name, appMatchSelf, true
 		case app.path == "" && strings.EqualFold(base, app.name):
-			return app.name, true
+			return app.name, appMatchSelf, true
 		case app.folder != "" && strings.HasPrefix(lower, app.folder+`\`):
-			return app.name, true
+			return app.name, appMatchFolder, true
 		}
 	}
-	return "", false
+	return "", "", false
 }
 
 // Deep enough for launcher → app → helper → renderer chains.
@@ -93,7 +98,7 @@ func routedAncestor(apps []appRoute, pid uint32) (string, error) {
 		if !ok || (!info.created.IsZero() && !child.created.IsZero() && info.created.After(child.created)) {
 			break
 		}
-		if name, ok := matchAppPath(apps, info.path); ok {
+		if name, _, ok := matchAppPath(apps, info.path); ok {
 			return name, nil
 		}
 		pid, child = parent, info

@@ -88,7 +88,13 @@ mixin CoreInterface {
   Future<bool> setAppRouting({
     required bool enable,
     required List<String> apps,
+    List<String> exceptions = const [],
+    Map<String, List<String>> appExceptions = const {},
   });
+
+  /// The executables the Core sent each chosen app's way, and why
+  /// (core/app_routing.go, AppRoutingMatch).
+  Future<List<Map<String, Object?>>> getAppRoutingMatches();
 
   Future<List<ExternalProvider>> getExternalProviders();
 
@@ -640,12 +646,30 @@ abstract class CoreHandlerInterface with CoreInterface {
   Future<bool> setAppRouting({
     required bool enable,
     required List<String> apps,
+    List<String> exceptions = const [],
+    Map<String, List<String>> appExceptions = const {},
   }) async {
     return await _invokeMethod<bool>(
           method: CoreMethod.setAppRouting,
-          arguments: {'enable': enable, 'apps': apps},
+          arguments: {
+            'enable': enable,
+            'apps': apps,
+            'exceptions': exceptions,
+            'app-exceptions': appExceptions,
+          },
         ) ??
         false;
+  }
+
+  @override
+  Future<List<Map<String, Object?>>> getAppRoutingMatches() async {
+    final result = await _invokeMethod<List<dynamic>>(
+      method: CoreMethod.getAppRoutingMatches,
+    );
+    return [
+      for (final item in result ?? const [])
+        if (item is Map) item.cast<String, Object?>(),
+    ];
   }
 
   @override

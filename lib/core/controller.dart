@@ -320,7 +320,17 @@ class CoreController {
   Future<bool> setAppRouting({
     required bool enable,
     required List<String> apps,
-  }) => _interface.setAppRouting(enable: enable, apps: apps);
+    List<String> exceptions = const [],
+    Map<String, List<String>> appExceptions = const {},
+  }) => _interface.setAppRouting(
+    enable: enable,
+    apps: apps,
+    exceptions: exceptions,
+    appExceptions: appExceptions,
+  );
+
+  Future<List<Map<String, Object?>>> getAppRoutingMatches() =>
+      _interface.getAppRoutingMatches();
 
   Future<Delay?> getDelay(
     String url,

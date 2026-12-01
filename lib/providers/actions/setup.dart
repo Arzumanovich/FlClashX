@@ -1033,9 +1033,13 @@ class SetupAction extends _$SetupAction {
           if (system.isWindows) {
             // The Core folds the app list into the config it loads next.
             final access = ref.read(vpnSettingProvider).accessControlProps;
+            await ref.read(appRoutingRulesProvider.notifier).loaded;
+            final rules = ref.read(appRoutingRulesProvider);
             await _core.setAppRouting(
               enable: access.enable,
               apps: access.acceptList,
+              exceptions: rules.shared,
+              appExceptions: rules.perApp,
             );
           }
           final String message;

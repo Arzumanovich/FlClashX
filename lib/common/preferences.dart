@@ -172,6 +172,31 @@ class Preferences {
     );
   }
 
+  /// Windows app routing's exceptions (lib/views/app_routing_rules.dart),
+  /// kept apart from the config: they are this machine's, not a profile's.
+  Future<Map<String, Object?>?> getAppRoutingRules() async {
+    try {
+      final sharedPreferencesIns = await _store.value;
+      final raw = sharedPreferencesIns?.getString(appRoutingRulesKey);
+      if (raw == null) {
+        return null;
+      }
+      final decoded = json.decode(raw);
+      return decoded is Map ? decoded.cast<String, Object?>() : null;
+    } catch (e) {
+      commonPrint.log(
+        'getAppRoutingRules error ${e.toString()}',
+        logLevel: LogLevel.warning,
+      );
+      return null;
+    }
+  }
+
+  Future<void> saveAppRoutingRules(Map<String, Object?> rules) async {
+    final sharedPreferencesIns = await _store.value;
+    await sharedPreferencesIns?.setString(appRoutingRulesKey, json.encode(rules));
+  }
+
   Future<void> clearSystemDnsRecord() async {
     final sharedPreferencesIns = await _store.value;
     await sharedPreferencesIns?.remove(systemDnsRecordKey);

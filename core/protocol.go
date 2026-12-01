@@ -70,6 +70,7 @@ const (
 	checkRoutesMethod              CoreMethod = "checkRoutes"
 	getTunFailedMethod             CoreMethod = "getTunFailed"
 	setAppRoutingMethod            CoreMethod = "setAppRouting"
+	getAppRoutingMatchesMethod     CoreMethod = "getAppRoutingMatches"
 )
 
 type MessageType string

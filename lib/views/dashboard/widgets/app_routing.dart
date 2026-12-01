@@ -2,6 +2,7 @@ import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/ui/ui.dart';
 import 'package:fl_clash/views/app_routing.dart';
+import 'package:fl_clash/views/app_routing_detail.dart';
 import 'package:fl_clash/views/dashboard/style.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -52,6 +53,10 @@ class AppRoutingCard extends ConsumerWidget {
                       context,
                       'Убрать',
                       'Remove',
+                    ),
+                    onPressed: () => BaseNavigator.push(
+                      context,
+                      AppRoutingAppView(path: path),
                     ),
                     onDeleted: () => removeRoutedApp(ref, path),
                   ),

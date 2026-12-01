@@ -1,9 +1,11 @@
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
+import 'package:fl_clash/providers/app_routing_rules.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/ui/ui.dart';
+import 'package:fl_clash/views/app_routing_detail.dart';
 import 'package:fl_clash/views/app_routing_processes.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -107,6 +109,7 @@ class AppRoutingView extends ConsumerWidget {
       vpnSettingProvider.select((state) => state.accessControlProps),
     );
     final apps = access.acceptList;
+    final rules = ref.watch(appRoutingRulesProvider);
     return CommonScaffold(
       title: appRoutingTitle(context),
       iconActions: [
@@ -180,13 +183,20 @@ class AppRoutingView extends ConsumerWidget {
                   for (final path in apps)
                     ListItem(
                       leading: const GlyphIcon(AppGlyphs.appsList),
+                      onTap: () => BaseNavigator.push(
+                        context,
+                        AppRoutingAppView(path: path),
+                      ),
                       title: Text(
                         basenameWithoutExtension(path),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
                       subtitle: Text(
-                        path,
+                        rules.of(path).isEmpty
+                            ? path
+                            : '${text(context, 'Напрямую', 'Direct')}: '
+                                  '${rules.of(path).join(', ')}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -198,6 +208,21 @@ class AppRoutingView extends ConsumerWidget {
                     ),
                 ],
               ),
+            generateSection(
+              title: text(
+                context,
+                'Исключения для всех приложений',
+                'Exceptions for every app',
+              ),
+              items: [
+                AppRoutingExceptionsEditor(
+                  values: rules.shared,
+                  onChanged: (values) => ref
+                      .read(appRoutingRulesProvider.notifier)
+                      .update((rules) => rules.withShared(values)),
+                ),
+              ],
+            ),
           ],
         ),
       ),

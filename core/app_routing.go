@@ -1,13 +1,17 @@
 package core
 
 import (
+	"net/netip"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/metacubex/mihomo/component/process"
 	"github.com/metacubex/mihomo/config"
 	"github.com/metacubex/mihomo/log"
+	"golang.org/x/net/idna"
 )
 
 // App routing sends only the chosen applications through the profile: every
@@ -22,6 +26,10 @@ type AppRoutingParams struct {
 	Enable bool `json:"enable"`
 	// Executable paths, or bare executable names.
 	Apps []string `json:"apps"`
+	// Destinations every chosen app reaches directly (see parseException).
+	Exceptions []string `json:"exceptions"`
+	// Destinations one chosen app reaches directly, by its path as in Apps.
+	AppExceptions map[string][]string `json:"app-exceptions"`
 }
 
 type appRoute struct {
@@ -38,6 +46,10 @@ var appRouting struct {
 	sync.RWMutex
 	enabled bool
 	apps    []appRoute
+	// Rule conditions, as in a logic rule: (DOMAIN-SUFFIX,ru).
+	exceptions []string
+	// By the app's rule name.
+	appExceptions map[string][]string
 }
 
 func handleSetAppRouting(params AppRoutingParams) bool {
@@ -51,11 +63,23 @@ func handleSetAppRouting(params AppRoutingParams) bool {
 		seen[strings.ToLower(route.name)+"|"+route.path] = true
 		apps = append(apps, route)
 	}
+	appExceptions := map[string][]string{}
+	for key, values := range params.AppExceptions {
+		route, ok := newAppRoute(key)
+		if !ok {
+			continue
+		}
+		name := strings.ToLower(route.name)
+		appExceptions[name] = append(appExceptions[name], parseExceptions(values)...)
+	}
 	appRouting.Lock()
 	appRouting.enabled = params.Enable && len(apps) > 0
 	appRouting.apps = apps
+	appRouting.exceptions = parseExceptions(params.Exceptions)
+	appRouting.appExceptions = appExceptions
 	enabled := appRouting.enabled
 	appRouting.Unlock()
+	resetAppRoutingMatches()
 	installAppRoutingResolver(enabled)
 	return true
 }
@@ -79,6 +103,79 @@ func newAppRoute(value string) (appRoute, bool) {
 	return appRoute{name: name, path: path, folder: helperFolder(path)}, true
 }
 
+// parseException turns what a person typed into a rule condition:
+//
+//	.ru, ru, vk.com    the domain and its subdomains (IDN as punycode: .рф)
+//	keyword:yandex     any domain containing the word
+//	geosite:category   a geosite list
+//	geoip:RU           addresses a country holds
+//	1.2.3.0/24, ::1    addresses
+func parseException(value string) (string, bool) {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if value == "" || strings.ContainsAny(value, ",() \t") {
+		return "", false
+	}
+	if kind, rest, ok := strings.Cut(value, ":"); ok && !strings.Contains(rest, ":") {
+		switch kind {
+		case "geoip":
+			return "(GEOIP," + strings.ToUpper(rest) + ")", rest != ""
+		case "geosite":
+			return "(GEOSITE," + rest + ")", rest != ""
+		case "keyword":
+			return "(DOMAIN-KEYWORD," + rest + ")", rest != ""
+		}
+	}
+	if prefix, err := netip.ParsePrefix(value); err == nil {
+		return cidrCondition(prefix.Masked()), true
+	}
+	if addr, err := netip.ParseAddr(value); err == nil {
+		return cidrCondition(netip.PrefixFrom(addr, addr.BitLen())), true
+	}
+	domain := strings.TrimPrefix(strings.TrimPrefix(value, "*"), ".")
+	ascii, err := idna.Lookup.ToASCII(domain)
+	if err != nil || ascii == "" {
+		// A bare top-level domain such as рф fails the lookup profile's
+		// checks; its punycode is still what rules match.
+		if ascii, err = idna.Punycode.ToASCII(domain); err != nil || ascii == "" {
+			return "", false
+		}
+	}
+	return "(DOMAIN-SUFFIX," + ascii + ")", true
+}
+
+func cidrCondition(prefix netip.Prefix) string {
+	if prefix.Addr().Is4() {
+		return "(IP-CIDR," + prefix.String() + ")"
+	}
+	return "(IP-CIDR6," + prefix.String() + ")"
+}
+
+func parseExceptions(values []string) []string {
+	conditions := make([]string, 0, len(values))
+	seen := map[string]bool{}
+	for _, value := range values {
+		condition, ok := parseException(value)
+		if !ok {
+			log.Warnln("[AppRouting] skipped exception %q", value)
+			continue
+		}
+		if !seen[condition] {
+			seen[condition] = true
+			conditions = append(conditions, condition)
+		}
+	}
+	return conditions
+}
+
+// anyOf joins conditions into one: NOT and AND take each part as one rule,
+// and OR needs at least two.
+func anyOf(conditions []string) string {
+	if len(conditions) == 1 {
+		return conditions[0]
+	}
+	return "(OR,(" + strings.Join(conditions, ",") + "))"
+}
+
 func appRoutes() ([]appRoute, bool) {
 	appRouting.RLock()
 	defer appRouting.RUnlock()
@@ -95,7 +192,121 @@ func applyAppRouting(raw *config.RawConfig) {
 		return
 	}
 	raw.FindProcessMode = process.FindProcessAlways
-	raw.Rule = append([]string{appRoutingRule(apps)}, raw.Rule...)
+	raw.Rule = append(appRoutingRules(apps), raw.Rule...)
+}
+
+// appRoutingRules is the gate, then the exceptions: past the gate only the
+// chosen apps' connections remain, so the shared exceptions need no process
+// condition and each app's own take its name.
+func appRoutingRules(apps []appRoute) []string {
+	appRouting.RLock()
+	exceptions := appRouting.exceptions
+	appExceptions := appRouting.appExceptions
+	appRouting.RUnlock()
+
+	rules := []string{appRoutingRule(apps)}
+	names := map[string]string{}
+	for _, app := range apps {
+		names[strings.ToLower(app.name)] = app.name
+	}
+	keys := make([]string, 0, len(appExceptions))
+	for key := range appExceptions {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		name, chosen := names[key]
+		conditions := appExceptions[key]
+		if !chosen || len(conditions) == 0 {
+			continue
+		}
+		rules = append(rules, "AND,((PROCESS-NAME,"+name+"),"+anyOf(conditions)+"),DIRECT")
+	}
+	switch len(exceptions) {
+	case 0:
+	case 1:
+		// A lone condition is a rule of its own: (DOMAIN-SUFFIX,ru).
+		rules = append(rules, strings.TrimSuffix(strings.TrimPrefix(exceptions[0], "("), ")")+",DIRECT")
+	default:
+		rules = append(rules, "OR,("+strings.Join(exceptions, ",")+"),DIRECT")
+	}
+	return rules
+}
+
+// --- What the resolver attributed to each app ------------------------------
+
+// AppRoutingMatch is one executable the core sent the way of a chosen app,
+// and why: the app itself, a process it started, or a program in its folder.
+type AppRoutingMatch struct {
+	App         string `json:"app"`
+	Path        string `json:"path"`
+	Reason      string `json:"reason"`
+	Connections int    `json:"connections"`
+	LastSeen    int64  `json:"last-seen"`
+}
+
+const (
+	appMatchSelf   = "self"
+	appMatchChild  = "child"
+	appMatchFolder = "folder"
+	// Per app, so a browser's renderers cannot grow the table without end.
+	maxAppMatches = 128
+)
+
+var appMatches struct {
+	sync.Mutex
+	byApp map[string]map[string]*AppRoutingMatch
+}
+
+func resetAppRoutingMatches() {
+	appMatches.Lock()
+	appMatches.byApp = nil
+	appMatches.Unlock()
+}
+
+func recordAppRoutingMatch(app, path, reason string) {
+	if path == "" {
+		return
+	}
+	key := strings.ToLower(path)
+	appMatches.Lock()
+	defer appMatches.Unlock()
+	if appMatches.byApp == nil {
+		appMatches.byApp = map[string]map[string]*AppRoutingMatch{}
+	}
+	matches := appMatches.byApp[app]
+	if matches == nil {
+		matches = map[string]*AppRoutingMatch{}
+		appMatches.byApp[app] = matches
+	}
+	match := matches[key]
+	if match == nil {
+		if len(matches) >= maxAppMatches {
+			return
+		}
+		match = &AppRoutingMatch{App: app, Path: path, Reason: reason}
+		matches[key] = match
+	}
+	match.Connections++
+	match.LastSeen = time.Now().UnixMilli()
+}
+
+func handleGetAppRoutingMatches() []AppRoutingMatch {
+	appMatches.Lock()
+	defer appMatches.Unlock()
+	result := []AppRoutingMatch{}
+	for _, matches := range appMatches.byApp {
+		for _, match := range matches {
+			result = append(result, *match)
+		}
+	}
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].App != result[j].App {
+			return result[i].App < result[j].App
+		}
+		return result[i].Connections > result[j].Connections
+	})
+	return result
 }
 
 func appRoutingRule(apps []appRoute) string {
