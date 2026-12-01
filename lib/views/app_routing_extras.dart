@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:fl_clash/common/common.dart';
@@ -11,6 +13,7 @@ import 'package:fl_clash/ui/ui.dart';
 import 'package:fl_clash/views/app_routing.dart';
 import 'package:fl_clash/views/app_routing_kill_switch.dart';
 import 'package:fl_clash/views/app_routing_processes.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -431,4 +434,147 @@ class _AppExitCheckState extends State<AppExitCheck> {
       ],
     );
   }
+}
+
+// --- Import and export -------------------------------------------------------
+
+const _transferFormat = 'flclashx-app-routing';
+
+/// Everything about app routing but the kill switch's state, which is this
+/// machine's firewall: the switch, the apps, the patterns and exceptions.
+Future<void> exportAppRouting(BuildContext context, WidgetRef ref) async {
+  final access = ref.read(vpnSettingProvider).accessControlProps;
+  final rules = ref.read(appRoutingRulesProvider);
+  final data = {
+    'format': _transferFormat,
+    'version': 1,
+    'home': Platform.environment['USERPROFILE'] ?? '',
+    'enable': access.enable,
+    'apps': access.acceptList,
+    'shared': rules.shared,
+    'perApp': rules.perApp,
+    'folders': rules.folders,
+    'publishers': rules.publishers,
+  };
+  final saved = await picker.saveFile(
+    'flclashx-apps.json',
+    Uint8List.fromList(
+      utf8.encode(const JsonEncoder.withIndent('  ').convert(data)),
+    ),
+  );
+  if (saved != null && context.mounted) {
+    context.showNotifier(
+      appRoutingText(context, 'Список сохранён', 'The list was saved'),
+    );
+  }
+}
+
+/// A path from another machine, moved to this user's profile when it lived
+/// in the exporter's; a program not found either way is kept by its file
+/// name, which the Core matches on its own.
+String _rehomed(String path, String home) {
+  final ownHome = Platform.environment['USERPROFILE'] ?? '';
+  if (home.isNotEmpty &&
+      ownHome.isNotEmpty &&
+      path.toLowerCase().startsWith('${home.toLowerCase()}\\')) {
+    return ownHome + path.substring(home.length);
+  }
+  return path;
+}
+
+String _localPath(String path, String home) {
+  final local = _rehomed(path, home);
+  if (!local.contains(r'\') || File(local).existsSync()) {
+    return local;
+  }
+  return File(path).existsSync() ? path : local.split(r'\').last;
+}
+
+Future<void> importAppRouting(BuildContext context, WidgetRef ref) async {
+  String t(String ru, String en) => appRoutingText(context, ru, en);
+  final file = await picker.pickerFile();
+  final path = file?.path;
+  if (path == null || !context.mounted) {
+    return;
+  }
+  Map<String, Object?> data;
+  try {
+    final decoded = json.decode(await File(path).readAsString());
+    if (decoded is! Map || decoded['format'] != _transferFormat) {
+      throw const FormatException();
+    }
+    data = decoded.cast<String, Object?>();
+  } catch (_) {
+    if (context.mounted) {
+      context.showNotifier(
+        t('Это не файл списка FlClashX', 'Not a FlClashX app list'),
+        level: MessageLevel.error,
+      );
+    }
+    return;
+  }
+  if (!context.mounted) {
+    return;
+  }
+  final replace = await showDialog<bool>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      title: Text(t('Импорт списка', 'Import the list')),
+      content: Text(
+        t(
+          'Текущие приложения, шаблоны и исключения заменятся содержимым '
+              'файла.',
+          'The current apps, patterns and exceptions are replaced with the '
+              "file's.",
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(dialogContext).pop(false),
+          child: Text(t('Отмена', 'Cancel')),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(dialogContext).pop(true),
+          child: Text(t('Заменить', 'Replace')),
+        ),
+      ],
+    ),
+  );
+  if (replace != true || !context.mounted) {
+    return;
+  }
+  final home = '${data['home'] ?? ''}';
+  final imported = AppRoutingRules.fromJson(data);
+  final apps = [
+    for (final item in (data['apps'] is List ? data['apps'] as List : const []))
+      if (item is String && item.trim().isNotEmpty) _localPath(item.trim(), home),
+  ];
+  updateAppRouting(
+    ref,
+    (state) => state.copyWith(
+      enable: data['enable'] == true,
+      acceptList: apps.toSet().toList(),
+    ),
+  );
+  _updateRules(
+    ref,
+    (rules) => rules.copyWith(
+      shared: imported.shared,
+      perApp: {
+        for (final entry in imported.perApp.entries)
+          _localPath(entry.key, home).toLowerCase(): entry.value,
+      },
+      folders: [for (final folder in imported.folders) _rehomed(folder, home)],
+      publishers: imported.publishers,
+    ),
+  );
+  final killSwitch = ref.read(appRoutingRulesProvider).killSwitch;
+  context.showNotifier(
+    killSwitch
+        ? t(
+            'Список импортирован. Обновите kill switch под новый список.',
+            'The list was imported. Update the kill switch for it.',
+          )
+        : t('Список импортирован', 'The list was imported'),
+  );
 }

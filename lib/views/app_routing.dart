@@ -124,6 +124,16 @@ class AppRoutingView extends ConsumerWidget {
           tooltip: text(context, 'Выбрать .exe', 'Choose an .exe'),
           onPressed: () => pickRoutedExecutable(context, ref),
         ),
+        IconButtonData(
+          glyph: AppGlyphs.importFile,
+          tooltip: text(context, 'Импорт списка', 'Import the list'),
+          onPressed: () => importAppRouting(context, ref),
+        ),
+        IconButtonData(
+          glyph: AppGlyphs.export,
+          tooltip: text(context, 'Экспорт списка', 'Export the list'),
+          onPressed: () => exportAppRouting(context, ref),
+        ),
       ],
       body: AppBarClearance(
         child: ListView(
