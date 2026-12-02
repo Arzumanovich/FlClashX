@@ -94,6 +94,9 @@ final class CorePlugin: NSObject {
     // MARK: Service channel
 
     private func handleService(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
+        if !Self.quietServiceMethods.contains(call.method) {
+            appDebug("service \(call.method)")
+        }
         switch call.method {
         case "init":
             loadManager { [weak self] in
@@ -136,6 +139,13 @@ final class CorePlugin: NSObject {
             ExitHistory.clear()
             DailySummary.clear()
             result("")
+        case "iosLog":
+            if let line = call.arguments as? String {
+                FlLog.debug("app", "flutter: \(line)")
+            }
+            result("")
+        case "shareIosLogs":
+            shareLogs { result($0) }
         case "getRunTime":
             if let date = manager?.connection.connectedDate, manager?.connection.status == .connected {
                 result(Int(date.timeIntervalSince1970 * 1000))
@@ -145,6 +155,139 @@ final class CorePlugin: NSObject {
         default:
             result(FlutterMethodNotImplemented)
         }
+    }
+
+    // MARK: Test log
+
+    /// Polled every second or so; the log would hold little else.
+    private static let quietServiceMethods: Set<String> = ["getRunTime", "getIosStatus", "iosLog"]
+    private static let quietCoreMethods: Set<String> = [
+        "getTraffic", "getTotalTraffic", "getConnections", "getConnectionCount", "getMemoryStats",
+        "getIsInit", "getRunTime", "getProxies", "asyncTestDelay", "message",
+    ]
+
+    private func appLog(_ message: String) {
+        FlLog.info("app", message)
+    }
+
+    private func appDebug(_ message: @autoclosure () -> String) {
+        FlLog.debug("app", message())
+    }
+
+    private func startCoreFileLog() {
+        if FlLog.isDetailed, let url = FlLog.url("app-core.log") {
+            try? FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true
+            )
+            _ = MobileStartFileLog(url.path)
+        } else {
+            MobileStopFileLog()
+        }
+    }
+
+    private static func describe(_ status: NEVPNStatus) -> String {
+        switch status {
+        case .invalid: return "invalid"
+        case .disconnected: return "disconnected"
+        case .connecting: return "connecting"
+        case .connected: return "connected"
+        case .reasserting: return "reasserting"
+        case .disconnecting: return "disconnecting"
+        @unknown default: return "unknown \(status.rawValue)"
+        }
+    }
+
+    /// Everything the test log holds, with a note on the device and the
+    /// tunnel's files, zipped and handed to the share sheet.
+    private func shareLogs(_ completion: @escaping (Bool) -> Void) {
+        FlLog.flush()
+        let manager = FileManager.default
+        let stamp = Int(Date().timeIntervalSince1970)
+        let folder = manager.temporaryDirectory.appendingPathComponent("FlClashX-logs-\(stamp)", isDirectory: true)
+        try? manager.createDirectory(at: folder, withIntermediateDirectories: true)
+        if let directory = FlLog.directory,
+           let files = try? manager.contentsOfDirectory(atPath: directory.path) {
+            for file in files {
+                try? manager.copyItem(
+                    at: directory.appendingPathComponent(file),
+                    to: folder.appendingPathComponent(file)
+                )
+            }
+        }
+        // The app's own log (Flutter's), today's and yesterday's files.
+        if let appHomeDir {
+            let logs = URL(fileURLWithPath: appHomeDir).appendingPathComponent("logs", isDirectory: true)
+            let recent = (try? manager.contentsOfDirectory(at: logs, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+            for file in recent where file.pathExtension == "log" {
+                let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+                if let modified, Date().timeIntervalSince(modified) < 2 * 86_400 {
+                    try? manager.copyItem(at: file, to: folder.appendingPathComponent("flutter-\(file.lastPathComponent)"))
+                }
+            }
+        }
+        for name in ["features.json", "status.json"] {
+            if let source = FlClashShared.containerURL?.appendingPathComponent(name) {
+                try? manager.copyItem(at: source, to: folder.appendingPathComponent(name))
+            }
+        }
+        let report = diagnostics()
+        try? report.data(using: .utf8)?.write(to: folder.appendingPathComponent("diagnostics.txt"))
+        appLog("log shared: \(folder.lastPathComponent)")
+
+        var zipURL: URL?
+        var coordinatorError: NSError?
+        NSFileCoordinator().coordinate(readingItemAt: folder, options: .forUploading, error: &coordinatorError) { zipped in
+            let target = manager.temporaryDirectory.appendingPathComponent("FlClashX-logs-\(stamp).zip")
+            try? manager.removeItem(at: target)
+            if (try? manager.copyItem(at: zipped, to: target)) != nil {
+                zipURL = target
+            }
+        }
+        let item = zipURL ?? folder
+        DispatchQueue.main.async {
+            let root = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                .flatMap { $0.windows }.first { $0.isKeyWindow }?.rootViewController
+            guard var controller = root else {
+                completion(false)
+                return
+            }
+            while let presented = controller.presentedViewController { controller = presented }
+            let sheet = UIActivityViewController(activityItems: [item], applicationActivities: nil)
+            sheet.popoverPresentationController?.sourceView = controller.view
+            sheet.popoverPresentationController?.sourceRect = CGRect(
+                x: controller.view.bounds.midX, y: controller.view.bounds.midY, width: 0, height: 0
+            )
+            controller.present(sheet, animated: true)
+            completion(true)
+        }
+    }
+
+    private func diagnostics() -> String {
+        let info = Bundle.main.infoDictionary ?? [:]
+        var lines = [
+            "FlClashX \(info["CFBundleShortVersionString"] ?? "?") (\(info["CFBundleVersion"] ?? "?"))",
+            "iOS \(UIDevice.current.systemVersion), \(UIDevice.current.model)",
+            "time \(Date())",
+            "app group \(FlClashShared.appGroup), available \(FlClashShared.containerURL != nil)",
+            "vpn status \(Self.describe(manager?.connection.status ?? .invalid)), "
+                + "configured \(manager != nil), enabled \(manager?.isEnabled ?? false)",
+            "kill switch in configuration \((manager?.protocolConfiguration as? NETunnelProviderProtocol)?.includeAllNetworks ?? false)",
+            "journal: init \(journal.initParams != nil), setup \(journal.setupParams != nil), "
+                + "update \(journal.updateParams != nil), picks \(journal.picks.count)",
+            "",
+            "core home in the group:",
+        ]
+        if let home = FlClashShared.coreHomeURL,
+           let paths = try? FileManager.default.subpathsOfDirectory(atPath: home.path) {
+            for path in paths.sorted() {
+                let attributes = try? FileManager.default.attributesOfItem(atPath: home.appendingPathComponent(path).path)
+                guard attributes?[.type] as? FileAttributeType != .typeDirectory else { continue }
+                let size = (attributes?[.size] as? NSNumber)?.intValue ?? -1
+                let date = (attributes?[.modificationDate] as? Date).map { "\($0)" } ?? ""
+                lines.append("  \(path) \(size) \(date)")
+            }
+        }
+        return lines.joined(separator: "\n") + "\n"
     }
 
     // MARK: iOS features
@@ -163,12 +306,17 @@ final class CorePlugin: NSObject {
         let previous = features
         features = next
         next.save()
+        FlLog.refresh()
+        appLog("features changed: \(Self.featureDiff(previous, next))")
+        startCoreFileLog()
         if next.notifyDrop && !previous.notifyDrop {
             Notifier.requestAuthorization()
         }
         if next.noLogs {
             ExitHistory.clear()
             DailySummary.clear()
+            MobileStopFileLog()
+            FlLog.clear()
             if let url = FlClashShared.extensionLogURL {
                 try? FileManager.default.removeItem(at: url)
             }
@@ -190,6 +338,21 @@ final class CorePlugin: NSObject {
         syncLiveActivity()
     }
 
+    private static func featureDiff(_ previous: FeatureSettings, _ next: FeatureSettings) -> String {
+        func pairs(_ value: FeatureSettings) -> [String: String] {
+            guard let data = try? JSONEncoder().encode(value),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else {
+                return [:]
+            }
+            return json.mapValues { "\($0)" }
+        }
+        let before = pairs(previous)
+        let after = pairs(next)
+        let changed = after.keys.sorted().filter { before[$0] != after[$0] }.map { "\($0)=\(after[$0] ?? "")" }
+        return changed.isEmpty ? "none" : changed.joined(separator: ", ")
+    }
+
     private func applyKillSwitch(_ configuration: NEVPNProtocol) {
         configuration.includeAllNetworks = features.killSwitch
         // AirDrop, AirPlay and the printer stay reachable with it on.
@@ -198,6 +361,7 @@ final class CorePlugin: NSObject {
 
     private func syncLiveActivity() {
         let connected = manager?.connection.status == .connected
+        appDebug("live activity sync: connected \(connected), enabled \(features.liveActivity)")
         LiveActivityController.sync(connected: connected, features: features)
         if connected && features.liveActivity {
             guard activityTimer == nil else { return }
@@ -243,7 +407,7 @@ final class CorePlugin: NSObject {
     }
 
     private func showStartFailure(_ message: String) {
-        NSLog("FlClashX: %@", message)
+        appLog("start failure: \(message)")
         DispatchQueue.main.async {
             let root = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
                 .flatMap { $0.windows }.first { $0.isKeyWindow }?.rootViewController
@@ -334,7 +498,15 @@ final class CorePlugin: NSObject {
         }
     }
 
-    private func start(_ completion: @escaping (Bool) -> Void) {
+    private func start(_ done: @escaping (Bool) -> Void) {
+        let started = Date()
+        appLog("vpn start requested: status \(Self.describe(manager?.connection.status ?? .invalid)), "
+            + "kill switch \(features.killSwitch)")
+        let completion: (Bool) -> Void = { [weak self] ok in
+            self?.appLog("vpn start \(ok ? "done" : "failed") in \(FlLog.since(started)), "
+                + "status \(Self.describe(self?.manager?.connection.status ?? .invalid))")
+            done(ok)
+        }
         if manager?.connection.status == .connected {
             completion(true)
             return
@@ -373,6 +545,7 @@ final class CorePlugin: NSObject {
                 completion(false)
                 return
             }
+            self.appDebug("configuration ready in \(FlLog.since(started)), starting the tunnel")
             do {
                 try manager.connection.startVPNTunnel()
             } catch {
@@ -398,14 +571,17 @@ final class CorePlugin: NSObject {
     }
 
     private func stop(_ completion: @escaping (Bool) -> Void) {
+        appLog("vpn stop requested: status \(Self.describe(manager?.connection.status ?? .invalid))")
         guard let manager, manager.connection.status != .disconnected,
               manager.connection.status != .invalid
         else {
             completion(true)
             return
         }
+        let started = Date()
         manager.connection.stopVPNTunnel()
-        waitForStatus(manager, until: [.disconnected, .invalid], timeout: 20) { _ in
+        waitForStatus(manager, until: [.disconnected, .invalid], timeout: 20) { [weak self] status in
+            self?.appLog("vpn stop: \(Self.describe(status)) after \(FlLog.since(started))")
             completion(true)
         }
     }
@@ -448,6 +624,15 @@ final class CorePlugin: NSObject {
         let status = manager?.connection.status ?? .invalid
         let previous = lastStatus
         lastStatus = status
+        if status != previous {
+            appLog("vpn status: \(Self.describe(previous)) → \(Self.describe(status))")
+            if status == .disconnected || status == .invalid, #available(iOS 16.0, *) {
+                manager?.connection.fetchLastDisconnectError { [weak self] error in
+                    guard let error else { return }
+                    self?.appLog("last disconnect error: \(self?.describeError(error) ?? "")")
+                }
+            }
+        }
         if status == .connected, previous != .connected {
             resyncTunnel()
             startPolling()
@@ -486,7 +671,16 @@ final class CorePlugin: NSObject {
             result(FlutterMethodNotImplemented)
             return
         }
-        let reply: (Data?) -> Void = { data in
+        let started = Date()
+        let logged = FlLog.isDetailed && !Self.quietCoreMethods.contains(method)
+        if logged {
+            appDebug("core \(method)\(tunnelSession == nil ? "" : " (tunnel up)")")
+        }
+        let reply: (Data?) -> Void = { [weak self] data in
+            if logged {
+                let answer = data.map { "\($0.count) bytes" } ?? "no answer"
+                self?.appDebug("core \(method): \(answer) in \(FlLog.since(started))")
+            }
             DispatchQueue.main.async {
                 result(data.map { FlutterStandardTypedData(bytes: $0) })
             }
@@ -523,6 +717,8 @@ final class CorePlugin: NSObject {
 
     private func recordInit(_ params: [String: Any]) {
         appHomeDir = params["home-dir"] as? String
+        startCoreFileLog()
+        appLog("core init, \(FlLog.memory)")
         var tunnelParams = params
         if let home = FlClashShared.coreHomeURL {
             try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
@@ -574,7 +770,9 @@ final class CorePlugin: NSObject {
     private func groupSetupParams(_ params: [String: Any]) -> [String: Any] {
         guard let home = FlClashShared.coreHomeURL else { return params }
         try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        let mirrorStart = Date()
         mirrorHomeToGroup(home)
+        appDebug("files mirrored to the group in \(FlLog.since(mirrorStart))")
         var tunnelParams = params
         if var base = params["base"] as? [String: Any], let path = base["path"] as? String {
             let copy = home.appendingPathComponent("profile-base.yaml")

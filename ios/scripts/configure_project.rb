@@ -80,9 +80,9 @@ end
 
 # Shared sources, the core framework and system libraries.
 shared_group = group_for(project, 'Shared')
-shared_sources = %w[FlClashShared.swift CoreBridge.swift FlClashFeatures.swift]
+shared_sources = %w[FlClashShared.swift CoreBridge.swift FlClashFeatures.swift FlClashLog.swift]
 # Shared by the app and the widget extension, which has no core.
-widget_shared_sources = %w[FlClashShared.swift FlClashFeatures.swift FlClashActivity.swift]
+widget_shared_sources = %w[FlClashShared.swift FlClashFeatures.swift FlClashActivity.swift FlClashLog.swift]
 # By path from ios/: Flutter's own "Frameworks" group has no folder behind it.
 core_ref = project.files.find { |ref| ref.path == CORE_FRAMEWORK } ||
            project.main_group.new_reference(CORE_FRAMEWORK)

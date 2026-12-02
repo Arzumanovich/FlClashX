@@ -295,6 +295,36 @@ class IosSettingsView extends ConsumerWidget {
                 ),
               ],
             ),
+            generateSection(
+              title: t('Диагностика', 'Diagnostics'),
+              footer: t(
+                'Лог лежит только на телефоне, пока его не выгрузить.',
+                'The log stays on the phone until it is shared.',
+              ),
+              items: [
+                toggle(
+                  'verboseLog',
+                  t('Подробный лог', 'Detailed log'),
+                  t(
+                    'Каждый шаг туннеля и приложения, лог ядра и его сбои.',
+                    'Every step of the tunnel and the app, the core log '
+                        'and its crashes.',
+                  ),
+                  blockedBy: noLogs,
+                ),
+                ListItem(
+                  leading: const GlyphIcon(AppGlyphs.export),
+                  title: Text(t('Выгрузить лог', 'Share the log')),
+                  subtitle: Text(
+                    t(
+                      'Архив с логами и описанием устройства',
+                      'An archive of the logs and a device report',
+                    ),
+                  ),
+                  onTap: () => unawaited(IosNative.shareLogs()),
+                ),
+              ],
+            ),
           ],
         ),
       ),

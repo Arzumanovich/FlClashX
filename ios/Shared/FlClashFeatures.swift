@@ -41,6 +41,9 @@ struct FeatureSettings: Codable, Equatable {
     var hideSecrets = false
     /// No journal, no exit history, no summary is kept.
     var noLogs = false
+    /// The detailed log of the test builds: every step of the tunnel, the
+    /// cores' debug lines and the app's calls, shared from the iOS page.
+    var verboseLog = true
     /// The group failover and auto-select work on: the dashboard's server
     /// group. Empty: the first selector of the profile.
     var primaryGroup = ""
@@ -72,6 +75,7 @@ struct FeatureSettings: Codable, Equatable {
         faceIdOnChange = value(.faceIdOnChange, defaults.faceIdOnChange)
         hideSecrets = value(.hideSecrets, defaults.hideSecrets)
         noLogs = value(.noLogs, defaults.noLogs)
+        verboseLog = value(.verboseLog, defaults.verboseLog)
         primaryGroup = value(.primaryGroup, defaults.primaryGroup)
     }
 

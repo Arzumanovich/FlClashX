@@ -20,38 +20,67 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private static let maxQueuedEvents = 256
     /// Without a poll this long the app is gone, and so is the listener.
     private static let pollTimeout: TimeInterval = 15
+    /// Starts this process has seen: a second one runs on the core the first
+    /// one left behind.
+    private static var starts = 0
+    private static let launched = Date()
+    /// The app polls these every second or so; the log would hold little else.
+    private static let quietMethods: Set<String> = [
+        "getTraffic", "getTotalTraffic", "getConnections", "getConnectionCount", "getMemoryStats",
+        "getIsInit", "getProxies", "asyncTestDelay", "message",
+    ]
 
     override func startTunnel(
         options: [String: NSObject]?,
         completionHandler: @escaping (Error?) -> Void
     ) {
-        log("start requested")
+        let started = Date()
+        Self.starts += 1
+        FlLog.refresh()
+        startFileLog()
+        log("start requested: start #\(Self.starts) of process \(ProcessInfo.processInfo.processIdentifier), "
+            + "up \(Int(Date().timeIntervalSince(Self.launched))) s, \(FlLog.memory), "
+            + "on demand \(options?["is-on-demand"] != nil), options \(options?.keys.sorted() ?? [])")
+        debug("core home: \(homeListing())")
         MobileSetMemoryLimit(FlClashShared.extensionMemoryLimit)
         guard let journal = TunnelJournal.load(),
               let initParams = journal.initParams,
               let setupParams = journal.setupParams
         else {
+            log("start failed: no journal")
             completionHandler(TunnelError.message("Open FlClashX and pick a profile first."))
             return
         }
+        debug("journal: setup keys \(setupParams.keys.sorted()), update \(journal.updateParams != nil), "
+            + "picks \(journal.picks.count), vpn options \(journal.vpnOptions?.keys.sorted() ?? [])")
         features = FeatureSettings.load()
+        debug("features: \(featureSummary())")
         // Written again here: a start from Settings or On Demand runs no app.
         features.saveGuard()
         let vpn = VpnSettings(journal.vpnOptions ?? [:], features: features)
+        debug("vpn: stack \(vpn.stack), ipv6 \(vpn.ipv6), address \(vpn.coreAddress), dns \(vpn.coreDns)")
         setTunnelNetworkSettings(vpn.networkSettings()) { [weak self] error in
             guard let self else { return }
             if let error {
-                self.log("network settings failed: \(error.localizedDescription)")
+                self.log("network settings failed after \(FlLog.since(started)): \(error.localizedDescription)")
                 completionHandler(error)
                 return
             }
+            self.debug("network settings applied in \(FlLog.since(started))")
             DispatchQueue.global(qos: .userInitiated).async {
-                completionHandler(self.bringUpCore(
+                let error = self.bringUpCore(
                     journal: journal,
                     initParams: initParams,
                     setupParams: setupParams,
                     vpn: vpn
-                ))
+                )
+                if let error {
+                    self.log("start failed after \(FlLog.since(started)): \(error.localizedDescription), \(FlLog.memory)")
+                } else {
+                    self.log("start done in \(FlLog.since(started)), \(FlLog.memory)")
+                }
+                FlLog.flush()
+                completionHandler(error)
             }
         }
     }
@@ -65,28 +94,40 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         if let home = FlClashShared.coreHomeURL {
             try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         }
+        var step = Date()
+        debug("quickSetup: start, \(FlLog.memory)")
         guard let setupMessage = quickSetup(initParams, setupParams) else {
+            log("quickSetup: no answer in \(FlLog.since(step))")
             return TunnelError.message("The core did not answer its setup.")
         }
         if !setupMessage.isEmpty {
-            log("setup failed: \(setupMessage)")
+            log("setup failed in \(FlLog.since(step)): \(setupMessage)")
             return TunnelError.message(setupMessage)
         }
+        debug("quickSetup: done in \(FlLog.since(step)), \(FlLog.memory)")
         if let updateParams = journal.updateParams {
+            step = Date()
             let response = CoreBridge.invokeSync(CoreBridge.call("updateConfig", updateParams))
             if let message = CoreBridge.errorMessage(response) {
                 log("updateConfig: \(message)")
             }
+            debug("updateConfig: \(response == nil ? "no answer" : "done") in \(FlLog.since(step))")
         }
         for pick in journal.picks {
-            _ = CoreBridge.invokeSync(CoreBridge.call("changeProxy", pick))
+            step = Date()
+            let response = CoreBridge.invokeSync(CoreBridge.call("changeProxy", pick))
+            debug("changeProxy \(pick): \(response == nil ? "no answer" : "done") in \(FlLog.since(step))")
         }
         guard let fd = tunnelFileDescriptor() else {
+            log("no tunnel descriptor")
             return TunnelError.message("No tunnel descriptor found.")
         }
+        step = Date()
         guard MobileStartIOSTun(fd, vpn.stack, vpn.coreAddress, vpn.coreDns, vpn.coreOptions) else {
+            log("startTun rejected in \(FlLog.since(step))")
             return TunnelError.message("The core rejected the tunnel.")
         }
+        debug("startTun: done in \(FlLog.since(step)), \(FlLog.memory)")
         startPathMonitor()
         log("tunnel up (fd \(fd), stack \(vpn.stack))")
         let monitor = TunnelMonitor(features: features) { [weak self] in self?.log($0) }
@@ -112,14 +153,22 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         with reason: NEProviderStopReason,
         completionHandler: @escaping () -> Void
     ) {
-        log("stop: reason \(reason.rawValue)")
+        let started = Date()
+        log("stop: reason \(reason.rawValue) (\(Self.describe(reason))), \(FlLog.memory)")
+        FlLog.flush()
         monitor?.stop()
         monitor = nil
+        debug("stop: monitor stopped in \(FlLog.since(started))")
         notifyStop(reason)
         pathMonitor?.cancel()
         pathMonitor = nil
         CoreBridge.setEventListener(nil)
+        debug("stop: event listener cleared in \(FlLog.since(started))")
+        FlLog.flush()
+        let step = Date()
         MobileStopTun()
+        log("stop: core stopped in \(FlLog.since(step)), total \(FlLog.since(started)), \(FlLog.memory)")
+        FlLog.flush()
         completionHandler()
     }
 
@@ -134,21 +183,37 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 completionHandler?(nil)
                 return
             }
-            CoreBridge.invoke(call) { completionHandler?($0) }
+            let method = FlLog.isDetailed ? Self.methodName(call) : ""
+            if FlLog.isDetailed, !Self.quietMethods.contains(method) {
+                let started = Date()
+                debug("app call \(method)")
+                CoreBridge.invoke(call) { [weak self] data in
+                    let answer = data.map { "\($0.count) bytes" } ?? "no answer"
+                    self?.debug("app call \(method): \(answer) in \(FlLog.since(started))")
+                    completionHandler?(data)
+                }
+            } else {
+                CoreBridge.invoke(call) { completionHandler?($0) }
+            }
         case .pollEvents:
             completionHandler?(drainEvents())
         case .featuresChanged:
             features = FeatureSettings.load()
+            FlLog.refresh()
+            debug("features changed: \(featureSummary())")
+            startFileLog()
             monitor?.update(features)
             completionHandler?(nil)
         }
     }
 
     override func sleep(completionHandler: @escaping () -> Void) {
+        debug("sleep, \(FlLog.memory)")
         completionHandler()
     }
 
     override func wake() {
+        debug("wake, \(FlLog.memory)")
         MobileResetNetwork()
     }
 
@@ -208,6 +273,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             if path.status == .satisfied {
                 self.log("network changed: \(signature)")
                 MobileResetNetwork()
+            } else {
+                self.debug("network lost: \(signature)")
             }
         }
         monitor.start(queue: DispatchQueue(label: "flclashx.tunnel.path"))
@@ -242,20 +309,85 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     private func log(_ message: String) {
-        NSLog("FlClashX tunnel: %@", message)
-        // "No logs": nothing about the tunnel's work stays on the device.
-        guard !features.noLogs, let url = FlClashShared.extensionLogURL else { return }
-        let line = "\(ISO8601DateFormatter().string(from: Date())) \(message)\n"
-        guard let data = line.data(using: .utf8) else { return }
-        if let handle = try? FileHandle(forWritingTo: url) {
-            defer { try? handle.close() }
-            // A log past 256 KB starts over rather than growing in the group.
-            if (try? handle.seekToEnd()) ?? 0 > 256 << 10 {
-                try? handle.truncate(atOffset: 0)
+        FlLog.info("tunnel", message)
+    }
+
+    private func debug(_ message: @autoclosure () -> String) {
+        FlLog.debug("tunnel", message())
+    }
+
+    /// The core's own log at every level, and the Go runtime's last words,
+    /// while the detailed log is on.
+    private func startFileLog() {
+        if FlLog.isDetailed, let url = FlLog.url("tunnel-core.log") {
+            try? FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true
+            )
+            if !MobileStartFileLog(url.path) {
+                log("core file log failed to open")
             }
-            try? handle.write(contentsOf: data)
         } else {
-            try? data.write(to: url)
+            MobileStopFileLog()
+        }
+    }
+
+    private func featureSummary() -> String {
+        guard let data = try? JSONEncoder().encode(features),
+              let text = String(data: data, encoding: .utf8)
+        else {
+            return "?"
+        }
+        return text
+    }
+
+    /// The files the core's home holds, with their sizes, for a start that
+    /// fails on what an earlier session left.
+    private func homeListing() -> String {
+        guard let home = FlClashShared.coreHomeURL,
+              let paths = try? FileManager.default.subpathsOfDirectory(atPath: home.path)
+        else {
+            return "none"
+        }
+        return paths.sorted().compactMap { path -> String? in
+            let attributes = try? FileManager.default.attributesOfItem(
+                atPath: home.appendingPathComponent(path).path
+            )
+            guard attributes?[.type] as? FileAttributeType != .typeDirectory else { return nil }
+            let size = (attributes?[.size] as? NSNumber)?.intValue ?? -1
+            return "\(path) \(size)"
+        }.joined(separator: "; ")
+    }
+
+    private static func methodName(_ call: String) -> String {
+        guard let data = call.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let method = json["method"] as? String
+        else {
+            return "?"
+        }
+        return method
+    }
+
+    private static func describe(_ reason: NEProviderStopReason) -> String {
+        switch reason {
+        case .none: return "none"
+        case .userInitiated: return "user"
+        case .providerFailed: return "provider failed"
+        case .noNetworkAvailable: return "no network"
+        case .unrecoverableNetworkChange: return "network change"
+        case .providerDisabled: return "provider disabled"
+        case .authenticationCanceled: return "auth canceled"
+        case .configurationFailed: return "configuration failed"
+        case .idleTimeout: return "idle timeout"
+        case .configurationDisabled: return "configuration disabled"
+        case .configurationRemoved: return "configuration removed"
+        case .superceded: return "superseded"
+        case .userLogout: return "user logout"
+        case .userSwitch: return "user switch"
+        case .connectionFailed: return "connection failed"
+        case .sleep: return "sleep"
+        case .appUpdate: return "app update"
+        @unknown default: return "unknown"
         }
     }
 }

@@ -63,3 +63,14 @@ func StartIOSTun(fd int32, stack, address, dns, options string) bool {
 func ConnectionHosts() string {
 	return core.ConnectionHosts()
 }
+
+// StartFileLog keeps the core's log, and what the Go runtime prints when it
+// dies, in files next to path; the iOS test builds share them from the app.
+func StartFileLog(path string) bool {
+	return core.StartFileLog(path)
+}
+
+// StopFileLog stops the core's file log.
+func StopFileLog() {
+	core.StopFileLog()
+}

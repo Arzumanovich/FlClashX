@@ -41,6 +41,7 @@ class IosFeatures {
     this.faceIdOnChange = false,
     this.hideSecrets = false,
     this.noLogs = false,
+    this.verboseLog = true,
     this.primaryGroup = '',
   });
 
@@ -62,6 +63,9 @@ class IosFeatures {
   final bool faceIdOnChange;
   final bool hideSecrets;
   final bool noLogs;
+
+  /// The test builds' detailed log, shared from the iOS page.
+  final bool verboseLog;
   final String primaryGroup;
 
   factory IosFeatures.fromJson(Map<String, Object?> json) {
@@ -90,6 +94,7 @@ class IosFeatures {
       faceIdOnChange: flag('faceIdOnChange', defaults.faceIdOnChange),
       hideSecrets: flag('hideSecrets', defaults.hideSecrets),
       noLogs: flag('noLogs', defaults.noLogs),
+      verboseLog: flag('verboseLog', defaults.verboseLog),
       primaryGroup: json['primaryGroup'] is String
           ? json['primaryGroup'] as String
           : defaults.primaryGroup,
@@ -115,6 +120,7 @@ class IosFeatures {
     'faceIdOnChange': faceIdOnChange,
     'hideSecrets': hideSecrets,
     'noLogs': noLogs,
+    'verboseLog': verboseLog,
     'primaryGroup': primaryGroup,
   };
 
@@ -177,6 +183,15 @@ abstract final class IosNative {
 
   static Future<void> clearHistory() =>
       _channel.invokeMethod('clearIosHistory');
+
+  /// A line for the detailed log; the native side drops it when that is off.
+  static void log(String line) {
+    unawaited(_channel.invokeMethod('iosLog', line).catchError((_) => null));
+  }
+
+  /// Zips the logs and opens the share sheet.
+  static Future<bool> shareLogs() async =>
+      await _channel.invokeMethod<bool>('shareIosLogs') ?? false;
 
   static Map<String, Object?> _decodeMap(String? text) {
     if (text == null || text.isEmpty) {
@@ -263,6 +278,7 @@ class IosFeaturesNotifier extends Notifier<IosFeatures> {
     }
     _current = next;
     state = next;
+    IosNative.log('switch $key → $value');
     await IosNative.save(next);
     if (key == 'noLogs' && value == true) {
       // The tunnel log and the app's log view hold the same lines.

@@ -57,7 +57,10 @@ final class TunnelMonitor {
     }
 
     func start(ipv6: Bool) {
+        FlLog.debug("tunnel", "monitor start: ipv6 \(ipv6), ping \(features.needsPing), failover \(features.failover), "
+            + "auto-select \(features.autoSelect), exit \(features.showVpnStatus || features.exitCheck || features.notifyDrop)")
         queue.async { [self] in
+            defer { FlLog.debug("tunnel", "monitor start jobs done") }
             status.save()
             reloadWidgets()
             refreshNode()
@@ -82,6 +85,7 @@ final class TunnelMonitor {
     func stop() {
         timer?.cancel()
         timer = nil
+        FlLog.debug("tunnel", "monitor stop: waiting for the queue")
         queue.sync {
             flushSummary()
             status.connected = false
@@ -111,6 +115,7 @@ final class TunnelMonitor {
 
     private func onTick() {
         tick += 1
+        FlLog.debug("tunnel", "monitor tick \(tick), \(FlLog.memory)")
         refreshNode()
         if features.needsPing {
             if tick % Self.pingEvery == 0 {
@@ -195,6 +200,8 @@ final class TunnelMonitor {
         status.ping = value ?? -1
         status.updated = Date()
         status.save()
+        let shown = value.map { "\($0) ms" } ?? "failed"
+        FlLog.debug("tunnel", "ping \(group.name)/\(group.now): \(shown)")
         if value == nil {
             failedPings += 1
             log("ping \(group.now): failed (\(failedPings))")
@@ -258,6 +265,8 @@ final class TunnelMonitor {
     private func autoSelect() {
         guard let group = primaryGroup(), group.candidates.count > 1 else { return }
         let results = delays(group.candidates)
+        let ranked = results.sorted { $0.value < $1.value }.map { "\($0.key) \($0.value)" }
+        FlLog.debug("tunnel", "auto-select \(group.name): \(ranked.joined(separator: ", "))")
         guard let fastest = results.min(by: { $0.value < $1.value }), fastest.key != group.now else { return }
         let best = fastest.key
         let value = fastest.value
@@ -298,6 +307,7 @@ final class TunnelMonitor {
             log("exit check failed")
             return
         }
+        FlLog.debug("tunnel", "exit check: \(exit.ip) \(exit.countryCode) via \(status.group)/\(status.node)")
         let previous = sessionIp
         sessionIp = exit.ip
         status.ip = exit.ip
@@ -341,6 +351,7 @@ final class TunnelMonitor {
         arguments["proxy-name"] = status.group
         let result = call("outboundIp", arguments) as? [String: Any]
         let reached = result.map { ($0["error"] as? String ?? "").isEmpty && $0["body"] != nil } ?? false
+        FlLog.debug("tunnel", "IPv6 check: \(reached ? "reached" : "not reached")")
         if reached {
             return
         }
@@ -386,11 +397,14 @@ final class TunnelMonitor {
     // MARK: Helpers
 
     private func call(_ method: String, _ arguments: Any?) -> Any? {
+        let started = Date()
         guard let data = CoreBridge.invokeSync(CoreBridge.call(method, arguments), timeout: 30),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else {
+            FlLog.info("tunnel", "monitor call \(method): no answer after \(FlLog.since(started))")
             return nil
         }
+        FlLog.debug("tunnel", "monitor call \(method): \(FlLog.since(started))")
         return json["result"]
     }
 

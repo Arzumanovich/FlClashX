@@ -12,10 +12,13 @@ enum Authenticator {
         var error: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
             // No passcode on the device: nothing to check against.
+            FlLog.debug("app", "authenticate: no passcode (\(error?.localizedDescription ?? "")), allowed")
             DispatchQueue.main.async { completion(true) }
             return
         }
-        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { success, _ in
+        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { success, error in
+            let outcome = success ? "ok" : "refused: " + (error?.localizedDescription ?? "")
+            FlLog.debug("app", "authenticate '\(reason)': \(outcome)")
             DispatchQueue.main.async { completion(success) }
         }
     }
@@ -40,6 +43,9 @@ private enum LiveActivityRunner {
     static func sync(connected: Bool, features: FeatureSettings) {
         let activities = Activity<FlClashActivityAttributes>.activities
         guard connected else {
+            if !activities.isEmpty {
+                FlLog.debug("app", "live activity: ending \(activities.count)")
+            }
             for activity in activities {
                 Task { await activity.end(dismissalPolicy: .immediate) }
             }
@@ -48,19 +54,24 @@ private enum LiveActivityRunner {
         let state = contentState(TunnelStatus.load(), features: features)
         if let activity = activities.first {
             if activity.contentState != state {
+                FlLog.debug("app", "live activity: update")
                 Task { await activity.update(using: state) }
             }
             return
         }
-        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            FlLog.debug("app", "live activity: turned off in Settings")
+            return
+        }
         do {
             _ = try Activity.request(
                 attributes: FlClashActivityAttributes(),
                 contentState: state,
                 pushType: nil
             )
+            FlLog.debug("app", "live activity: started")
         } catch {
-            NSLog("FlClashX: Live Activity refused: %@", error.localizedDescription)
+            FlLog.info("app", "live activity refused: \(error.localizedDescription)")
         }
     }
 
