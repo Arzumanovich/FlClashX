@@ -6,9 +6,16 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"time"
 
+	"github.com/metacubex/mihomo/common/orderedmap"
+	"github.com/metacubex/mihomo/component/geodata"
+	_ "github.com/metacubex/mihomo/component/geodata/memconservative"
+	"github.com/metacubex/mihomo/component/geodata/router"
 	"github.com/metacubex/mihomo/config"
 	"github.com/metacubex/mihomo/constant"
 	cp "github.com/metacubex/mihomo/constant/provider"
@@ -35,8 +42,7 @@ const (
 )
 
 var (
-	// meta-rules-dat has a file per category, none per @attribute.
-	geoCategory = regexp.MustCompile(`^[a-z0-9_.!-]+$`)
+	geoCategory = regexp.MustCompile(`^[a-z0-9_.!-]+(@[a-z0-9_.!-]+)*$`)
 	// A GEOSITE or GEOIP condition inside AND/OR/NOT: (GEOSITE,google).
 	nestedGeoRule = regexp.MustCompile(`\((GEOSITE|GEOIP|SRC-GEOIP),([^,()]+)((?:,[^,()]+)*)\)`)
 )
@@ -45,12 +51,14 @@ func applyCompactRules(raw *config.RawConfig) {
 	if !compactRules.Load() {
 		return
 	}
+	fetchMissingRuleSets(raw)
 	converted := compactRuleProviders(raw)
 	geo := map[string]map[string]any{}
 	raw.Rule = compactGeoRules(raw.Rule, geo)
 	for name, rules := range raw.SubRules {
 		raw.SubRules[name] = compactGeoRules(rules, geo)
 	}
+	raw.DNS.NameServerPolicy = compactNameServerPolicy(raw.DNS.NameServerPolicy, geo)
 	if len(geo) > 0 && raw.RuleProvider == nil {
 		raw.RuleProvider = map[string]map[string]any{}
 	}
@@ -129,12 +137,7 @@ func freshMrs(source, target, behavior, format string) bool {
 		log.Warnln("[COMPACT] %s stays as it is: %v", filepath.Base(source), err)
 		return false
 	}
-	staged := target + ".new"
-	if err := os.WriteFile(staged, mrs.Bytes(), 0o644); err != nil {
-		return false
-	}
-	if err := os.Rename(staged, target); err != nil {
-		_ = os.Remove(staged)
+	if err := writeAtomically(target, mrs.Bytes()); err != nil {
 		return false
 	}
 	debug.FreeOSMemory()
@@ -196,15 +199,214 @@ func geoRuleSet(kind, category string, geo map[string]map[string]any) (string, b
 		}
 	}
 	name := folder + "-" + category
-	if _, ok := geo[name]; !ok {
+	if _, ok := geo[name]; ok {
+		return name, true
+	}
+	if strings.Contains(category, "@") {
+		if kind != "GEOSITE" {
+			return "", false
+		}
+		// meta-rules-dat has no file per attribute: the set is cut from the
+		// GEOSITE.dat the app keeps here, one category decoded, once.
+		path, ok := geoSiteAttributeSet(category)
+		if !ok {
+			return "", false
+		}
 		geo[name] = map[string]any{
-			"type":     "http",
+			"type":     "file",
 			"behavior": behavior,
 			"format":   "mrs",
-			"url":      geoRuleSetBase + folder + "/" + category + ".mrs",
-			"path":     filepath.Join("providers", "geo", folder, category+".mrs"),
-			"interval": geoRuleSetInterval,
+			"path":     path,
 		}
+		return name, true
+	}
+	geo[name] = map[string]any{
+		"type":     "http",
+		"behavior": behavior,
+		"format":   "mrs",
+		"url":      geoRuleSetBase + folder + "/" + category + ".mrs",
+		"path":     filepath.Join("providers", "geo", folder, category+".mrs"),
+		"interval": geoRuleSetInterval,
 	}
 	return name, true
+}
+
+// geosite:a,b keys of the DNS policy, as rule-set:geosite-a,geosite-b over
+// the same sets the rules use.
+func compactNameServerPolicy(
+	policy *orderedmap.OrderedMap[string, any],
+	geo map[string]map[string]any,
+) *orderedmap.OrderedMap[string, any] {
+	if policy == nil || policy.Len() == 0 {
+		return policy
+	}
+	changed := false
+	next := orderedmap.New[string, any]()
+	for pair := policy.Oldest(); pair != nil; pair = pair.Next() {
+		key := pair.Key
+		if strings.HasPrefix(strings.ToLower(key), "geosite:") {
+			var names []string
+			for _, category := range strings.Split(key[len("geosite:"):], ",") {
+				name, ok := geoRuleSet("GEOSITE", strings.TrimSpace(category), geo)
+				if !ok {
+					names = nil
+					break
+				}
+				names = append(names, name)
+			}
+			if len(names) > 0 {
+				key = "rule-set:" + strings.Join(names, ",")
+				changed = true
+			}
+		}
+		next.Set(key, pair.Value)
+	}
+	if !changed {
+		return policy
+	}
+	return next
+}
+
+// A category@attribute set built from the local GEOSITE.dat: domains and
+// full names only, as mrs has no keyword or regex (nor do the meta-rules-dat
+// sets the other categories come from).
+func geoSiteAttributeSet(category string) (string, bool) {
+	source := constant.Path.GeoSite()
+	sourceInfo, err := os.Stat(source)
+	if err != nil {
+		return "", false
+	}
+	path := filepath.Join(constant.Path.HomeDir(), "providers", "geo", "geosite", category+".mrs")
+	if info, err := os.Stat(path); err == nil && info.Size() > 0 && !info.ModTime().Before(sourceInfo.ModTime()) {
+		return path, true
+	}
+	parts := strings.Split(category, "@")
+	loader, err := geodata.GetGeoDataLoader("memconservative")
+	if err != nil {
+		return "", false
+	}
+	domains, err := loader.LoadSiteByPath(filepath.Base(source), parts[0])
+	if err != nil {
+		log.Warnln("[COMPACT] geosite %s stays as it is: %v", category, err)
+		return "", false
+	}
+	var text strings.Builder
+	kept, skipped := 0, 0
+	for _, domain := range domains {
+		if !hasAttributes(domain, parts[1:]) {
+			continue
+		}
+		switch domain.GetType() {
+		case router.Domain_Domain:
+			text.WriteString("+." + domain.GetValue() + "\n")
+		case router.Domain_Full:
+			text.WriteString(domain.GetValue() + "\n")
+		default:
+			skipped++
+			continue
+		}
+		kept++
+	}
+	if kept == 0 {
+		log.Warnln("[COMPACT] geosite %s has no domain mrs can hold", category)
+		return "", false
+	}
+	var mrs bytes.Buffer
+	if err := rp.ConvertToMrs([]byte(text.String()), cp.Domain, cp.TextRule, &mrs); err != nil {
+		log.Warnln("[COMPACT] geosite %s stays as it is: %v", category, err)
+		return "", false
+	}
+	if err := writeAtomically(path, mrs.Bytes()); err != nil {
+		return "", false
+	}
+	if skipped > 0 {
+		log.Infoln("[COMPACT] geosite %s: %d keyword/regex entries left out", category, skipped)
+	}
+	debug.FreeOSMemory()
+	return path, true
+}
+
+func hasAttributes(domain *router.Domain, attributes []string) bool {
+	for _, wanted := range attributes {
+		if !slices.ContainsFunc(domain.GetAttribute(), func(attribute *router.Domain_Attribute) bool {
+			return strings.EqualFold(attribute.GetKey(), wanted)
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
+func writeAtomically(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	staged := path + ".new"
+	if err := os.WriteFile(staged, data, 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(staged, path); err != nil {
+		_ = os.Remove(staged)
+		return err
+	}
+	return nil
+}
+
+// The first connection, before the app has downloaded a set: the tunnel
+// fetches it here, directly, so it too runs as mrs from the start. A few at
+// a time, under one deadline, so a blocked host cannot hold the start.
+var (
+	fetchRuleSetTimeout  = 20 * time.Second
+	fetchRuleSetDeadline = 30 * time.Second
+)
+
+func fetchMissingRuleSets(raw *config.RawConfig) {
+	type job struct{ name, url, path string }
+	var jobs []job
+	for name, mapping := range raw.RuleProvider {
+		behavior, _ := mapping["behavior"].(string)
+		format, _ := mapping["format"].(string)
+		url, _ := mapping["url"].(string)
+		declared, _ := mapping["path"].(string)
+		if mapping["type"] != "http" || url == "" || declared == "" || format == "mrs" ||
+			(behavior != "domain" && behavior != "ipcidr") || mapping["age-secret-key"] != nil {
+			continue
+		}
+		path := constant.Path.Resolve(declared)
+		if !constant.Path.IsSafePath(path) {
+			continue
+		}
+		if info, err := os.Stat(path); err == nil && info.Size() > 0 {
+			continue
+		}
+		jobs = append(jobs, job{name, url, path})
+	}
+	if len(jobs) == 0 {
+		return
+	}
+	started := time.Now()
+	limit := make(chan struct{}, 4)
+	var wait sync.WaitGroup
+	for _, item := range jobs {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			limit <- struct{}{}
+			defer func() { <-limit }()
+			timeout := min(fetchRuleSetTimeout, fetchRuleSetDeadline-time.Since(started))
+			if timeout <= 0 {
+				return
+			}
+			data, err := downloadBytes(item.url, timeout, skipCertVerify.Load())
+			if err != nil || len(data) == 0 {
+				log.Warnln("[COMPACT] rule set %s not fetched: %v", item.name, err)
+				return
+			}
+			if err := writeAtomically(item.path, data); err != nil {
+				log.Warnln("[COMPACT] rule set %s not saved: %v", item.name, err)
+			}
+		}()
+	}
+	wait.Wait()
+	log.Infoln("[COMPACT] fetched %d missing rule sets in %s", len(jobs), time.Since(started).Round(time.Millisecond))
 }
