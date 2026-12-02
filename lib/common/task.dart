@@ -130,6 +130,17 @@ String _localPath(Object? value) {
   return value;
 }
 
+/// On iOS the packet tunnel runs its own core with its home in the App Group,
+/// and mihomo refuses a file outside its home. A path relative to the home
+/// resolves inside each core's own: the app's for the app, the group's copy
+/// for the tunnel.
+String coreRelativePath(String path, String homePath) {
+  if (!Platform.isIOS || !isWithin(homePath, path)) {
+    return path;
+  }
+  return relative(path, from: homePath);
+}
+
 Future<RealProfile> _makeRealProfileTask(MakeRealProfileState data) async {
   final rawConfig = Map.from(data.rawConfig);
   final realPatchConfig = data.realPatchConfig;
@@ -172,7 +183,7 @@ Future<RealProfile> _makeRealProfileTask(MakeRealProfileState data) async {
           newPath: path,
         );
       }
-      provider['path'] = path;
+      provider['path'] = coreRelativePath(path, dirname(profilesPath));
     }
   }
 
@@ -249,7 +260,11 @@ Future<RealProfile> _makeRealProfileTask(MakeRealProfileState data) async {
     ];
   }
   rawConfig['tun'] = tun;
-  rawConfig['geodata-loader'] = realPatchConfig.geodataLoader.name;
+  // The packet tunnel lives under a 50 MB limit, which a standard-loaded
+  // GEOIP.dat alone comes close to.
+  rawConfig['geodata-loader'] = Platform.isIOS
+      ? GeodataLoader.memconservative.name
+      : realPatchConfig.geodataLoader.name;
   rawConfig['geo-auto-update'] = realPatchConfig.geoAutoUpdate;
   rawConfig['geo-update-interval'] = realPatchConfig.geoUpdateInterval;
   final snifferOverride = overrides.sniffer.overrideJson(

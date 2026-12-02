@@ -792,6 +792,7 @@ class SetupAction extends _$SetupAction {
         rules: const <String, dynamic>{},
       );
     }
+    final home = await appPath.homeDirPath;
     final options = setupState.overrides.proxyProviders;
     final proxies = <String, dynamic>{};
     for (final entry in setupState.profileProviders.entries) {
@@ -800,7 +801,10 @@ class SetupAction extends _$SetupAction {
       }
       proxies[entry.key] = {
         'type': 'file',
-        'path': await appPath.getProfilePath(entry.value.toString()),
+        'path': coreRelativePath(
+          await appPath.getProfilePath(entry.value.toString()),
+          home,
+        ),
         ...?options[entry.key]?.definition,
       };
     }
@@ -814,7 +818,7 @@ class SetupAction extends _$SetupAction {
       }
       final prepared = await clashProvidersAction.prepare(provider);
       ruleProviders[prepared.label] = prepared.definition(
-        await prepared.corePath,
+        coreRelativePath(await prepared.corePath, home),
       );
     }
     return (proxies: proxies, rules: ruleProviders);

@@ -574,6 +574,7 @@ final class CorePlugin: NSObject {
     private func groupSetupParams(_ params: [String: Any]) -> [String: Any] {
         guard let home = FlClashShared.coreHomeURL else { return params }
         try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        mirrorHomeToGroup(home)
         var tunnelParams = params
         if var base = params["base"] as? [String: Any], let path = base["path"] as? String {
             let copy = home.appendingPathComponent("profile-base.yaml")
@@ -586,6 +587,67 @@ final class CorePlugin: NSObject {
             _ = Self.copyFile(from: source, to: home.appendingPathComponent("config.yaml"))
         }
         return tunnelParams
+    }
+
+    /// On iOS the config names provider files, the profiles that serve as
+    /// providers and the rule sets of the resources page by paths relative to
+    /// the core's home, and the geo databases sit in the home itself. The
+    /// tunnel's core has its own home in the group and cannot read the app's,
+    /// so what the app already has is mirrored there; whatever is missing the
+    /// tunnel downloads itself.
+    private func mirrorHomeToGroup(_ home: URL) {
+        guard let appHomeDir else { return }
+        let source = URL(fileURLWithPath: appHomeDir, isDirectory: true)
+        for name in ["GEOIP.metadb", "ASN.mmdb", "GEOIP.dat", "GEOSITE.dat"] {
+            Self.mirrorFile(source.appendingPathComponent(name), to: home.appendingPathComponent(name))
+        }
+        for directory in ["profiles", "providers"] {
+            Self.mirrorTree(
+                source.appendingPathComponent(directory, isDirectory: true),
+                to: home.appendingPathComponent(directory, isDirectory: true)
+            )
+        }
+    }
+
+    private static func mirrorTree(_ source: URL, to destination: URL) {
+        let manager = FileManager.default
+        guard let subpaths = try? manager.subpathsOfDirectory(atPath: source.path) else { return }
+        for subpath in subpaths {
+            let file = source.appendingPathComponent(subpath)
+            var isDirectory: ObjCBool = false
+            guard manager.fileExists(atPath: file.path, isDirectory: &isDirectory),
+                  !isDirectory.boolValue
+            else {
+                continue
+            }
+            mirrorFile(file, to: destination.appendingPathComponent(subpath))
+        }
+    }
+
+    /// Copies unless the group already has this file or a newer one (the
+    /// tunnel's own download).
+    private static func mirrorFile(_ source: URL, to destination: URL) {
+        let key: Set<URLResourceKey> = [.contentModificationDateKey]
+        guard let sourceDate = try? source.resourceValues(forKeys: key).contentModificationDate else {
+            return
+        }
+        if let destinationDate = try? destination.resourceValues(forKeys: key).contentModificationDate,
+           destinationDate >= sourceDate {
+            return
+        }
+        let manager = FileManager.default
+        do {
+            try manager.createDirectory(
+                at: destination.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            if manager.fileExists(atPath: destination.path) {
+                try manager.removeItem(at: destination)
+            }
+            try manager.copyItem(at: source, to: destination)
+        } catch {
+            NSLog("FlClashX: mirroring %@ for the tunnel failed: %@", source.lastPathComponent, error.localizedDescription)
+        }
     }
 
     private static func copyFile(from source: String, to destination: URL) -> Bool {
