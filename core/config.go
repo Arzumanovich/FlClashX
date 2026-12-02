@@ -284,6 +284,7 @@ func applyConfig(params *SetupParams) error {
 	// Pinned before mihomo installs the groups, so no read sees one without
 	// its pick, and again after, as ForceSet also drops what URLTest cached
 	// while its providers were still empty.
+	pinDirect(cfg.Proxies)
 	patchSelectGroup(cfg.Proxies, params.SelectedMap)
 	carried := carriedPicks()
 	currentConfig = cfg
