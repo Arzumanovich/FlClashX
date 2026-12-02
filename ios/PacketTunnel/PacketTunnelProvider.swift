@@ -188,8 +188,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 let started = Date()
                 debug("app call \(method)")
                 CoreBridge.invoke(call) { [weak self] data in
-                    let answer = data.map { "\($0.count) bytes" } ?? "no answer"
-                    self?.debug("app call \(method): \(answer) in \(FlLog.since(started))")
+                    self?.debug("app call \(method): \(data.count) bytes in \(FlLog.since(started))")
                     completionHandler?(data)
                 }
             } else {
