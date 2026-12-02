@@ -67,7 +67,7 @@ enum FlClashShared {
 
     /// A packet tunnel provider is terminated past roughly 50 MB; the Go heap
     /// gets the bulk of it and collects hard as it nears the cap.
-    static let extensionMemoryLimit: Int64 = 40 << 20
+    static let extensionMemoryLimit: Int64 = 32 << 20
 }
 
 /// The app → extension messages carried by NETunnelProviderSession.

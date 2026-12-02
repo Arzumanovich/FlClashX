@@ -6,6 +6,8 @@ import (
 )
 
 const (
+	// The iOS packet tunnel's pacing, set with its memory limit.
+	tunnelGCPercent      = 50
 	gcMemoryLimitMobile  = 128 << 20
 	gcMemoryLimitDesktop = 512 << 20
 )

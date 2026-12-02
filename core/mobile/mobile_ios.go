@@ -74,3 +74,9 @@ func StartFileLog(path string) bool {
 func StopFileLog() {
 	core.StopFileLog()
 }
+
+// SetCompactRules makes the core run domain and IP-CIDR rule sets as mrs and
+// GEOSITE/GEOIP rules as per-category mrs sets: the packet tunnel's mode.
+func SetCompactRules(on bool) {
+	core.SetCompactRules(on)
+}

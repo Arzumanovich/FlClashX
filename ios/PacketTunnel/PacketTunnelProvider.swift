@@ -43,12 +43,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             + "on demand \(options?["is-on-demand"] != nil), options \(options?.keys.sorted() ?? [])")
         debug("core home: \(homeListing())")
         MobileSetMemoryLimit(FlClashShared.extensionMemoryLimit)
+        MobileSetCompactRules(true)
         guard let journal = TunnelJournal.load(),
               let initParams = journal.initParams,
               let setupParams = journal.setupParams
         else {
             log("start failed: no journal")
-            completionHandler(TunnelError.message("Open FlClashX and pick a profile first."))
+            failStart(TunnelError.message("Open FlClashX and pick a profile first."), completionHandler)
             return
         }
         debug("journal: setup keys \(setupParams.keys.sorted()), update \(journal.updateParams != nil), "
@@ -63,7 +64,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             guard let self else { return }
             if let error {
                 self.log("network settings failed after \(FlLog.since(started)): \(error.localizedDescription)")
-                completionHandler(error)
+                self.failStart(error, completionHandler)
                 return
             }
             self.debug("network settings applied in \(FlLog.since(started))")
@@ -76,11 +77,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 )
                 if let error {
                     self.log("start failed after \(FlLog.since(started)): \(error.localizedDescription), \(FlLog.memory)")
-                } else {
-                    self.log("start done in \(FlLog.since(started)), \(FlLog.memory)")
+                    self.failStart(error, completionHandler)
+                    return
                 }
+                self.log("start done in \(FlLog.since(started)), \(FlLog.memory)")
                 FlLog.flush()
-                completionHandler(error)
+                completionHandler(nil)
             }
         }
     }
@@ -113,6 +115,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             }
             debug("updateConfig: \(response == nil ? "no answer" : "done") in \(FlLog.since(step))")
         }
+        applyLogLevel()
         for pick in journal.picks {
             step = Date()
             let response = CoreBridge.invokeSync(CoreBridge.call("changeProxy", pick))
@@ -155,21 +158,29 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     ) {
         let started = Date()
         log("stop: reason \(reason.rawValue) (\(Self.describe(reason))), \(FlLog.memory)")
-        FlLog.flush()
-        monitor?.stop()
+        // Nothing here waits on the core or the monitor's queue: the process
+        // ends right after, and the next start gets a fresh one, as the system
+        // would give it after a crash. A core left half-stopped in a reused
+        // process is what kept every later start from coming up.
+        monitor?.cancel()
         monitor = nil
-        debug("stop: monitor stopped in \(FlLog.since(started))")
         notifyStop(reason)
         pathMonitor?.cancel()
         pathMonitor = nil
-        CoreBridge.setEventListener(nil)
-        debug("stop: event listener cleared in \(FlLog.since(started))")
-        FlLog.flush()
-        let step = Date()
-        MobileStopTun()
-        log("stop: core stopped in \(FlLog.since(step)), total \(FlLog.since(started)), \(FlLog.memory)")
+        log("stop: done in \(FlLog.since(started)), the process exits")
         FlLog.flush()
         completionHandler()
+        exit(0)
+    }
+
+    /// A start that failed leaves a core in an unknown state; the process
+    /// goes with it once the system has the error.
+    private func failStart(_ error: Error, _ completionHandler: @escaping (Error?) -> Void) {
+        FlLog.flush()
+        completionHandler(error)
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) {
+            exit(EXIT_FAILURE)
+        }
     }
 
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
@@ -201,6 +212,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             FlLog.refresh()
             debug("features changed: \(featureSummary())")
             startFileLog()
+            applyLogLevel()
             monitor?.update(features)
             completionHandler?(nil)
         }
@@ -328,6 +340,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         } else {
             MobileStopFileLog()
         }
+    }
+
+    /// The core logs at error level unless the detailed log is on: every
+    /// debug line is formatted and handed around, connection by connection.
+    private func applyLogLevel() {
+        let level = FlLog.isDetailed ? "debug" : "error"
+        _ = CoreBridge.invokeSync(CoreBridge.call("updateConfig", ["log-level": level]), timeout: 10)
+        debug("core log level \(level)")
     }
 
     private func featureSummary() -> String {

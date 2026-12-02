@@ -224,4 +224,7 @@ func SetMemoryLimit(limit int64) {
 		return
 	}
 	debug.SetMemoryLimit(limit)
+	// The collector otherwise waits for the limit itself, and a tunnel near
+	// it has no room left for the next provider to load.
+	debug.SetGCPercent(tunnelGCPercent)
 }

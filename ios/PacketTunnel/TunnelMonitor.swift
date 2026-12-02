@@ -82,6 +82,20 @@ final class TunnelMonitor {
         self.timer = timer
     }
 
+    /// For a process about to exit: no wait for the job on the queue, only
+    /// the status the widgets read, written from here.
+    func cancel() {
+        timer?.cancel()
+        timer = nil
+        var stopped = TunnelStatus.load()
+        stopped.connected = false
+        stopped.ping = 0
+        stopped.updated = Date()
+        stopped.save()
+        reloadWidgets()
+        FlLog.debug("tunnel", "monitor cancelled")
+    }
+
     func stop() {
         timer?.cancel()
         timer = nil

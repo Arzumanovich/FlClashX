@@ -199,6 +199,7 @@ func loadConfigWithBase(base *SetupBase, configPath string) (*config.Config, err
 		return nil, err
 	}
 	applyDeviceGuard(raw)
+	applyCompactRules(raw)
 	captureProfileExtras(raw)
 	cfg, err := config.ParseRawConfig(raw)
 	if err != nil {
