@@ -37,6 +37,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let started = Date()
         Self.starts += 1
         FlLog.refresh()
+        FlLog.trim()
         startFileLog()
         log("start requested: start #\(Self.starts) of process \(ProcessInfo.processInfo.processIdentifier), "
             + "up \(Int(Date().timeIntervalSince(Self.launched))) s, \(FlLog.memory), "
@@ -97,7 +98,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         }
         var step = Date()
-        debug("quickSetup: start, \(FlLog.memory)")
+        // Until this core holds the journal's setup, nothing it runs is known.
+        FlClashShared.writeTunnelSetupDigest(nil)
+        log("quickSetup: start, \(FlLog.memory)")
         guard let setupMessage = quickSetup(initParams, setupParams) else {
             log("quickSetup: no answer in \(FlLog.since(step))")
             return TunnelError.message("The core did not answer its setup.")
@@ -106,14 +109,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             log("setup failed in \(FlLog.since(step)): \(setupMessage)")
             return TunnelError.message(setupMessage)
         }
-        debug("quickSetup: done in \(FlLog.since(step)), \(FlLog.memory)")
+        log("quickSetup: done in \(FlLog.since(step)), \(FlLog.memory)")
+        FlClashShared.writeTunnelSetupDigest(journal.setupDigest)
         if let updateParams = journal.updateParams {
             step = Date()
             let response = CoreBridge.invokeSync(CoreBridge.call("updateConfig", updateParams))
             if let message = CoreBridge.errorMessage(response) {
                 log("updateConfig: \(message)")
             }
-            debug("updateConfig: \(response == nil ? "no answer" : "done") in \(FlLog.since(step))")
+            log("updateConfig: \(response == nil ? "no answer" : "done") in \(FlLog.since(step)), \(FlLog.memory)")
         }
         applyLogLevel()
         for pick in journal.picks {
@@ -194,8 +198,18 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 completionHandler?(nil)
                 return
             }
-            let method = FlLog.isDetailed ? Self.methodName(call) : ""
-            if FlLog.isDetailed, !Self.quietMethods.contains(method) {
+            let method = Self.methodName(call)
+            if Self.memoryLoggedMethods.contains(method) {
+                // The calls that load configs or rule sets: the peaks that
+                // bring the extension near its memory limit.
+                let started = Date()
+                log("app call \(method): start, \(FlLog.memory)")
+                CoreBridge.invoke(call) { [weak self] data in
+                    let error = CoreBridge.errorMessage(data).map { ", error: \($0)" } ?? ""
+                    self?.log("app call \(method): done in \(FlLog.since(started)), \(FlLog.memory)\(error)")
+                    completionHandler?(data)
+                }
+            } else if FlLog.isDetailed, !Self.quietMethods.contains(method) {
                 let started = Date()
                 debug("app call \(method)")
                 CoreBridge.invoke(call) { [weak self] data in
@@ -217,6 +231,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             completionHandler?(nil)
         }
     }
+
+    private static let memoryLoggedMethods: Set<String> = [
+        "setupConfig", "updateConfig", "updateExternalProvider", "sideLoadExternalProvider",
+        "updateGeoData",
+    ]
 
     override func sleep(completionHandler: @escaping () -> Void) {
         debug("sleep, \(FlLog.memory)")

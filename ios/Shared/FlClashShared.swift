@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// What the app and its packet tunnel extension agree on: the App Group they
@@ -48,6 +49,31 @@ enum FlClashShared {
 
     static var journalURL: URL? {
         containerURL?.appendingPathComponent("journal.json")
+    }
+
+    /// The digest of the setup the tunnel's running core holds: written by the
+    /// extension after its start and by the app after each setup it sends.
+    static var tunnelSetupDigestURL: URL? {
+        containerURL?.appendingPathComponent("tunnel-setup.digest")
+    }
+
+    static func readTunnelSetupDigest() -> String? {
+        guard let url = tunnelSetupDigestURL,
+              let text = try? String(contentsOf: url, encoding: .utf8)
+        else {
+            return nil
+        }
+        let digest = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return digest.isEmpty ? nil : digest
+    }
+
+    static func writeTunnelSetupDigest(_ digest: String?) {
+        guard let url = tunnelSetupDigestURL else { return }
+        if let digest {
+            try? digest.data(using: .utf8)?.write(to: url, options: .atomic)
+        } else {
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 
     static var extensionLogURL: URL? {
@@ -131,6 +157,11 @@ struct TunnelJournal {
     var picks: [[String: Any]] = []
     /// The VpnOptions SharedState carried.
     var vpnOptions: [String: Any]?
+    /// setupConfig's arguments as the app's own core took them, for the app
+    /// core to replay when it starts while the tunnel runs.
+    var appSetupParams: [String: Any]?
+    /// SHA-256 of setupParams and the config file they point at.
+    var setupDigest: String?
 
     init() {}
 
@@ -140,6 +171,8 @@ struct TunnelJournal {
         updateParams = json["updateParams"] as? [String: Any]
         picks = json["picks"] as? [[String: Any]] ?? []
         vpnOptions = json["vpnOptions"] as? [String: Any]
+        appSetupParams = json["appSetupParams"] as? [String: Any]
+        setupDigest = json["setupDigest"] as? String
     }
 
     var json: [String: Any] {
@@ -148,6 +181,8 @@ struct TunnelJournal {
         json["setupParams"] = setupParams
         json["updateParams"] = updateParams
         json["vpnOptions"] = vpnOptions
+        json["appSetupParams"] = appSetupParams
+        json["setupDigest"] = setupDigest
         return json
     }
 
@@ -167,6 +202,20 @@ struct TunnelJournal {
         }
         let data = try JSONSerialization.data(withJSONObject: json)
         try data.write(to: url, options: .atomic)
+    }
+
+    /// Same params and same config file bytes give the same digest.
+    static func setupDigest(_ params: [String: Any], configFile: URL?) -> String? {
+        guard let paramsData = try? JSONSerialization.data(withJSONObject: params, options: [.sortedKeys]) else {
+            return nil
+        }
+        var hasher = SHA256()
+        hasher.update(data: paramsData)
+        if let configFile {
+            guard let contents = try? Data(contentsOf: configFile) else { return nil }
+            hasher.update(data: contents)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     /// Picks reset with every setup: setupParams carries the selections it

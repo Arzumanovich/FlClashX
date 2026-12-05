@@ -497,13 +497,22 @@ class ProxiesAction extends _$ProxiesAction {
       return;
     }
     final now = DateTime.now();
-    await Future.wait([
+    final stale = [
       for (final provider in providers)
         if (provider.type == 'Rule' &&
             provider.vehicleType == 'HTTP' &&
             now.difference(provider.updateAt) >= ruleRefreshMinAge)
-          _refreshRuleProvider(provider),
-    ]);
+          provider,
+    ];
+    // On iOS a running tunnel loads each set inside its 50 MB extension:
+    // twenty at once was the peak that killed it, so they go one by one.
+    if (system.isIOS) {
+      for (final provider in stale) {
+        await _refreshRuleProvider(provider);
+      }
+      return;
+    }
+    await Future.wait(stale.map(_refreshRuleProvider));
   }
 
   Future<void> _refreshRuleProvider(ExternalProvider provider) async {

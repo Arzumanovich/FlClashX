@@ -55,6 +55,10 @@ final class CorePlugin: NSObject {
     private var hostActive: Any?
     private var features = FeatureSettings.load()
     private var activityTimer: Timer?
+    /// The app core answered initClash.
+    private var appCoreReady = false
+    /// The app core holds a config: Flutter's setup, or the journal replayed.
+    private var appCoreConfigured = false
 
     private var tunnelSession: NETunnelProviderSession? {
         guard let session = manager?.connection as? NETunnelProviderSession,
@@ -182,6 +186,33 @@ final class CorePlugin: NSObject {
             _ = MobileStartFileLog(url.path)
         } else {
             MobileStopFileLog()
+        }
+    }
+
+    /// Flutter's own day files in the app home share no folder with the rest;
+    /// together with the App Group's logs (FlLog.totalLimit) the logs stay
+    /// under 10 MB, the oldest file going first.
+    private static let flutterLogLimit: UInt64 = 4 << 20
+
+    private func trimLogs() {
+        FlLog.trim()
+        guard let appHomeDir else { return }
+        let folder = URL(fileURLWithPath: appHomeDir).appendingPathComponent("logs", isDirectory: true)
+        DispatchQueue.global(qos: .utility).async {
+            // Today's newest file is the one Flutter writes to.
+            let newest = (try? FileManager.default.contentsOfDirectory(
+                at: folder, includingPropertiesForKeys: [.contentModificationDateKey]
+            ))?.filter { $0.pathExtension == "log" }.max {
+                let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+                let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+                return a < b
+            }
+            let freed = FlLog.trimFolder(folder, limit: Self.flutterLogLimit) { file in
+                file == newest ? .keep : .delete
+            }
+            if freed > 0 {
+                FlLog.info("app", "flutter logs: \(freed) bytes of old files removed")
+            }
         }
     }
 
@@ -636,6 +667,7 @@ final class CorePlugin: NSObject {
         if status == .connected, previous != .connected {
             resyncTunnel()
             startPolling()
+            replayJournalIntoAppCore()
         } else if status != .connected {
             stopPolling()
         }
@@ -693,9 +725,25 @@ final class CorePlugin: NSObject {
         }
         if method == "initClash", let params = arguments as? [String: Any] {
             recordInit(params)
+            appCoreReady = false
+            appCoreConfigured = false
+            CoreBridge.invoke(text) { [weak self] data in
+                reply(data)
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.appCoreReady = true
+                    self.replayJournalIntoAppCore()
+                }
+            }
+            return
         }
         if Self.appCoreMethods.contains(method) {
             CoreBridge.invoke(text) { reply($0) }
+            return
+        }
+        if method == "setupConfig" {
+            appCoreConfigured = true
+            setupConfig(text, arguments, json: json, reply)
             return
         }
         if Self.mirroredMethods.contains(method) {
@@ -717,6 +765,7 @@ final class CorePlugin: NSObject {
 
     private func recordInit(_ params: [String: Any]) {
         appHomeDir = params["home-dir"] as? String
+        trimLogs()
         startCoreFileLog()
         appLog("core init, \(FlLog.memory)")
         var tunnelParams = params
@@ -736,15 +785,6 @@ final class CorePlugin: NSObject {
             journal.picks = onDisk.picks
         }
         switch method {
-        case "setupConfig":
-            guard let params = arguments as? [String: Any] else { return nil }
-            let tunnelParams = groupSetupParams(params)
-            journal.setupParams = tunnelParams
-            journal.picks = []
-            saveJournal()
-            var tunnelCall = json
-            tunnelCall["arguments"] = tunnelParams
-            return tunnelCall.jsonString
         case "updateConfig":
             journal.updateParams = arguments as? [String: Any]
             saveJournal()
@@ -763,6 +803,104 @@ final class CorePlugin: NSObject {
             break
         }
         return nil
+    }
+
+    /// A setup goes to the app core and, while the tunnel runs, to the
+    /// extension's, unless the extension already holds this very setup: a
+    /// second load of the same config is the peak that killed the tunnel on
+    /// starts with auto-connect, right after its own start had loaded it.
+    private func setupConfig(_ text: String, _ arguments: Any?, json: [String: Any], _ reply: @escaping (Data?) -> Void) {
+        if let onDisk = TunnelJournal.load() {
+            journal.picks = onDisk.picks
+        }
+        guard let params = arguments as? [String: Any] else {
+            CoreBridge.invoke(text) { reply($0) }
+            return
+        }
+        let tunnelParams = groupSetupParams(params)
+        let digest = TunnelJournal.setupDigest(tunnelParams, configFile: Self.configFile(of: tunnelParams))
+        let running = FlClashShared.readTunnelSetupDigest()
+        let session = tunnelSession
+        let unchanged = session != nil && digest != nil && digest == running
+        journal.setupParams = tunnelParams
+        journal.appSetupParams = params
+        journal.setupDigest = digest
+        if !unchanged {
+            journal.picks = []
+        }
+        saveJournal()
+        if session == nil {
+            CoreBridge.invoke(text) { reply($0) }
+            return
+        }
+        if unchanged {
+            appLog("setupConfig: the tunnel already runs this config, sent to the app core only")
+            CoreBridge.invoke(text) { reply($0) }
+            return
+        }
+        appLog("setupConfig: a new config for the tunnel")
+        CoreBridge.invoke(text) { _ in }
+        var tunnelCall = json
+        tunnelCall["arguments"] = tunnelParams
+        // Whatever the extension held is replaced now, or unknown if it fails.
+        FlClashShared.writeTunnelSetupDigest(nil)
+        sendToTunnel(tunnelCall.jsonString ?? text) { data in
+            guard let data else {
+                // No answer from the extension: the app core answers, as
+                // before, and the next setup goes to the tunnel again.
+                CoreBridge.invoke(text) { reply($0) }
+                return
+            }
+            if CoreBridge.errorMessage(data) == nil {
+                FlClashShared.writeTunnelSetupDigest(digest)
+            }
+            reply(data)
+        }
+    }
+
+    /// The config file a setup reads: the profile base, or the config.yaml
+    /// the core's home holds.
+    private static func configFile(of params: [String: Any]) -> URL? {
+        if let base = params["base"] as? [String: Any], let path = base["path"] as? String {
+            return URL(fileURLWithPath: path)
+        }
+        return FlClashShared.coreHomeURL?.appendingPathComponent("config.yaml")
+    }
+
+    /// The app opened while the tunnel runs: Flutter skips its setup (the
+    /// saved digest says the config is applied), so the app core would stay
+    /// empty and answer for the tunnel once it stops. It takes the journal's
+    /// state instead: setup, update, then the picks.
+    private func replayJournalIntoAppCore() {
+        guard appCoreReady, !appCoreConfigured,
+              manager?.connection.status == .connected,
+              let setupParams = journal.appSetupParams ?? journal.setupParams
+        else {
+            return
+        }
+        appCoreConfigured = true
+        if let onDisk = TunnelJournal.load() {
+            journal.picks = onDisk.picks
+        }
+        let updateParams = journal.updateParams
+        let picks = journal.picks
+        let started = Date()
+        appLog("app core: replaying the tunnel's journal (update \(updateParams != nil), picks \(picks.count))")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let response = CoreBridge.invokeSync(CoreBridge.call("setupConfig", setupParams), timeout: 90)
+            if let message = CoreBridge.errorMessage(response) {
+                self?.appLog("app core replay: setup failed: \(message)")
+                DispatchQueue.main.async { self?.appCoreConfigured = false }
+                return
+            }
+            if let updateParams {
+                _ = CoreBridge.invokeSync(CoreBridge.call("updateConfig", updateParams), timeout: 30)
+            }
+            for pick in picks {
+                _ = CoreBridge.invokeSync(CoreBridge.call("changeProxy", pick), timeout: 10)
+            }
+            self?.appLog("app core replay: done in \(FlLog.since(started)), \(FlLog.memory)")
+        }
     }
 
     /// The extension cannot read the app's sandbox, so the files a setup reads

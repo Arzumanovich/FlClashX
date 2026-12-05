@@ -51,6 +51,7 @@ func applyCompactRules(raw *config.RawConfig) {
 	if !compactRules.Load() {
 		return
 	}
+	applyTunnelResolverPins(raw)
 	fetchMissingRuleSets(raw)
 	converted := compactRuleProviders(raw)
 	geo := map[string]map[string]any{}
@@ -409,4 +410,43 @@ func fetchMissingRuleSets(raw *config.RawConfig) {
 	}
 	wait.Wait()
 	log.Infoln("[COMPACT] fetched %d missing rule sets in %s", len(jobs), time.Since(started).Round(time.Millisecond))
+}
+
+// The tunnel's own servers, pinned so that dialing them needs no DNS query:
+// after sleep the first lookup of the server's name was the one that failed,
+// and each lookup is an open query for that name.
+var tunnelHostPins = map[string]string{
+	"infomir.online": "178.160.229.108",
+}
+
+// In the extension, "system" has no resolver to ask (no /etc/resolv.conf)
+// and fails at once, so proxy-server-nameserver keeps only real servers.
+func applyTunnelResolverPins(raw *config.RawConfig) {
+	if raw.Hosts == nil {
+		raw.Hosts = map[string]any{}
+	}
+	for host, address := range tunnelHostPins {
+		if _, set := raw.Hosts[host]; !set {
+			raw.Hosts[host] = address
+		}
+	}
+	servers := raw.DNS.ProxyServerNameserver
+	kept := servers[:0:0]
+	for _, server := range servers {
+		if isSystemNameserver(server) {
+			continue
+		}
+		kept = append(kept, server)
+	}
+	// With nothing else listed mihomo would fall back to its default
+	// nameservers; "system" stays rather than change who is asked.
+	if len(kept) > 0 && len(kept) != len(servers) {
+		log.Infoln("[COMPACT] proxy-server-nameserver without system: %v", kept)
+		raw.DNS.ProxyServerNameserver = kept
+	}
+}
+
+func isSystemNameserver(server string) bool {
+	server = strings.TrimSpace(strings.ToLower(server))
+	return server == "system" || strings.HasPrefix(server, "system://") || strings.HasPrefix(server, "system#")
 }

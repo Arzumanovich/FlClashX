@@ -164,3 +164,25 @@ func TestCompactGeoSiteAttributeIsCutFromTheLocalDatabase(t *testing.T) {
 		t.Fatalf("parse: %v", err)
 	}
 }
+
+func TestTunnelResolverPinsDropSystemAndPinTheServer(t *testing.T) {
+	raw := &config.RawConfig{}
+	raw.DNS.ProxyServerNameserver = []string{"77.88.8.8", "system"}
+	applyTunnelResolverPins(raw)
+	if got := raw.DNS.ProxyServerNameserver; len(got) != 1 || got[0] != "77.88.8.8" {
+		t.Fatalf("proxy-server-nameserver = %v", got)
+	}
+	if got := raw.Hosts["infomir.online"]; got != "178.160.229.108" {
+		t.Fatalf("hosts infomir.online = %v", got)
+	}
+
+	own := &config.RawConfig{Hosts: map[string]any{"infomir.online": "10.0.0.1"}}
+	own.DNS.ProxyServerNameserver = []string{"system"}
+	applyTunnelResolverPins(own)
+	if got := own.Hosts["infomir.online"]; got != "10.0.0.1" {
+		t.Fatalf("the profile's own host was replaced: %v", got)
+	}
+	if got := own.DNS.ProxyServerNameserver; len(got) != 1 || got[0] != "system" {
+		t.Fatalf("a lone system was dropped: %v", got)
+	}
+}
