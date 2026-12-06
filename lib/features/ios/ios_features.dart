@@ -193,6 +193,22 @@ abstract final class IosNative {
   static Future<bool> shareLogs() async =>
       await _channel.invokeMethod<bool>('shareIosLogs') ?? false;
 
+  /// The share sheet for a file: "Save to Files", AirDrop, messengers.
+  static Future<bool> shareFile(String path) async =>
+      await _channel.invokeMethod<bool>('shareFile', path) ?? false;
+
+  /// Live Activities need the widget extension in the build.
+  static Future<bool> supportsLiveActivities() async {
+    try {
+      final map = _decodeMap(
+        await _channel.invokeMethod<String>('getIosCapabilities'),
+      );
+      return map['liveActivities'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Map<String, Object?> _decodeMap(String? text) {
     if (text == null || text.isEmpty) {
       return const {};
@@ -300,6 +316,11 @@ class IosFeaturesNotifier extends Notifier<IosFeatures> {
     await IosNative.save(next);
   }
 }
+
+/// Whether this build carries Live Activities (the widget extension).
+final iosLiveActivitiesProvider = FutureProvider<bool>(
+  (ref) => IosNative.supportsLiveActivities(),
+);
 
 final iosFeaturesProvider = NotifierProvider<IosFeaturesNotifier, IosFeatures>(
   IosFeaturesNotifier.new,
@@ -416,7 +437,13 @@ class _IosFeaturesManagerState extends ConsumerState<IosFeaturesManager>
       return;
     }
     await Future<void>.delayed(const Duration(seconds: 3));
-    final result = await IosConnectCheck.run(nodeCountry: _nodeCountryCode());
+    var result = await IosConnectCheck.run(nodeCountry: _nodeCountryCode());
+    // Right after the start the tunnel may still be loading its rule sets:
+    // one more try before a failure is shown.
+    if (result.error != null && mounted && ref.read(isStartProvider)) {
+      await Future<void>.delayed(const Duration(seconds: 5));
+      result = await IosConnectCheck.run(nodeCountry: _nodeCountryCode());
+    }
     if (!mounted || !ref.read(isStartProvider)) {
       return;
     }
@@ -561,8 +588,10 @@ class IosConnectCheck {
       // A name nobody asked for before: whoever resolves it is the resolver
       // this device's queries end up at.
       final random = Random.secure();
+      // ip-api answers only for a label of exactly 32 characters; any other
+      // gets a plain "Not Found".
       final label = List.generate(
-        24,
+        32,
         (_) => 'abcdefghijklmnopqrstuvwxyz0123456789'[random.nextInt(36)],
       ).join();
       final dns = await _getJson(
@@ -589,7 +618,13 @@ class IosConnectCheck {
         dnsIp: '',
         dnsGeo: '',
         nodeCountry: nodeCountry,
-        error: e is TimeoutException ? 'timeout' : e.toString(),
+        error: switch (e) {
+          TimeoutException() => 'timeout',
+          HttpException(:final message) => message,
+          SocketException(:final message, :final address) =>
+            '${address?.host ?? 'ip-api.com'}: $message',
+          _ => e.toString(),
+        },
       );
     } finally {
       client.close(force: true);
@@ -606,7 +641,15 @@ class IosConnectCheck {
         .transform(utf8.decoder)
         .join()
         .timeout(const Duration(seconds: 10));
-    final value = jsonDecode(body);
+    if (response.statusCode != HttpStatus.ok) {
+      throw HttpException('${uri.host}: HTTP ${response.statusCode}');
+    }
+    final Object? value;
+    try {
+      value = jsonDecode(body);
+    } on FormatException {
+      throw HttpException('${uri.host}: not a JSON answer');
+    }
     return value is Map ? value.cast<String, Object?>() : const {};
   }
 }

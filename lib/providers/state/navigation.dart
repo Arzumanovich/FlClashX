@@ -79,6 +79,20 @@ DashboardState dashboardState(Ref ref) {
   final dashboardWidgets = ref.watch(
     appSettingProvider.select((state) => state.dashboardWidgets),
   );
+  final chosen = ref.watch(
+    appSettingProvider.select((state) => state.dashboardWidgetsChosen),
+  );
+  // The quick node switch came after the iPhone's cards were first laid
+  // out: until the cards are picked by hand it sits under the status card.
+  if (system.isIOS &&
+      !chosen &&
+      !dashboardWidgets.contains(DashboardWidget.quickNodes)) {
+    final status = dashboardWidgets.indexOf(DashboardWidget.currentOutbound);
+    return DashboardState(
+      dashboardWidgets: [...dashboardWidgets]
+        ..insert(status + 1, DashboardWidget.quickNodes),
+    );
+  }
   return DashboardState(dashboardWidgets: dashboardWidgets);
 }
 

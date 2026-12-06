@@ -39,6 +39,12 @@ final class CorePlugin: NSObject {
     /// The extension opens its listeners with the tunnel, and the app core
     /// must never bind the extension's ports.
     private static let listenerMethods: Set<String> = ["startListener", "stopListener"]
+    /// Calls that go out to the network. While the tunnel comes up they wait:
+    /// the app core would dial the server and the new tunnel would swallow
+    /// the connection (REALITY authentication failed, EOF on rule sets).
+    private static let networkMethods: Set<String> = [
+        "asyncTestDelay", "outboundIp", "serviceCheck", "updateGeoData", "updateExternalProvider",
+    ]
 
     private let serviceChannel: FlutterMethodChannel
     private let coreChannel: FlutterMethodChannel
@@ -59,6 +65,16 @@ final class CorePlugin: NSObject {
     private var appCoreReady = false
     /// The app core holds a config: Flutter's setup, or the journal replayed.
     private var appCoreConfigured = false
+    /// A start of ours is under way.
+    private var tunnelStarting = false
+    /// Network calls held while the tunnel comes up.
+    private var heldCalls: [() -> Void] = []
+
+    private var tunnelComingUp: Bool {
+        if tunnelStarting { return true }
+        let status = manager?.connection.status ?? .invalid
+        return status == .connecting || status == .reasserting
+    }
 
     private var tunnelSession: NETunnelProviderSession? {
         guard let session = manager?.connection as? NETunnelProviderSession,
@@ -150,6 +166,15 @@ final class CorePlugin: NSObject {
             result("")
         case "shareIosLogs":
             shareLogs { result($0) }
+        case "shareFile":
+            guard let path = call.arguments as? String, FileManager.default.fileExists(atPath: path) else {
+                return result(false)
+            }
+            presentShareSheet(URL(fileURLWithPath: path)) { result($0) }
+        case "getIosCapabilities":
+            // Live Activities need the widget extension, which only builds
+            // with its own App ID and profile.
+            result(Self.jsonText(["liveActivities": Self.supportsLiveActivities]))
         case "getRunTime":
             if let date = manager?.connection.connectedDate, manager?.connection.status == .connected {
                 result(Int(date.timeIntervalSince1970 * 1000))
@@ -274,7 +299,10 @@ final class CorePlugin: NSObject {
                 zipURL = target
             }
         }
-        let item = zipURL ?? folder
+        presentShareSheet(zipURL ?? folder, completion)
+    }
+
+    private func presentShareSheet(_ item: URL, _ completion: @escaping (Bool) -> Void) {
         DispatchQueue.main.async {
             let root = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
                 .flatMap { $0.windows }.first { $0.isKeyWindow }?.rootViewController
@@ -390,7 +418,11 @@ final class CorePlugin: NSObject {
         configuration.excludeLocalNetworks = true
     }
 
+    private static let supportsLiveActivities =
+        Bundle.main.object(forInfoDictionaryKey: "NSSupportsLiveActivities") as? Bool ?? false
+
     private func syncLiveActivity() {
+        guard Self.supportsLiveActivities else { return }
         let connected = manager?.connection.status == .connected
         appDebug("live activity sync: connected \(connected), enabled \(features.liveActivity)")
         LiveActivityController.sync(connected: connected, features: features)
@@ -536,12 +568,15 @@ final class CorePlugin: NSObject {
         let completion: (Bool) -> Void = { [weak self] ok in
             self?.appLog("vpn start \(ok ? "done" : "failed") in \(FlLog.since(started)), "
                 + "status \(Self.describe(self?.manager?.connection.status ?? .invalid))")
+            self?.tunnelStarting = false
+            self?.releaseHeldCalls()
             done(ok)
         }
         if manager?.connection.status == .connected {
             completion(true)
             return
         }
+        tunnelStarting = true
         guard packetTunnelBundle?.bundleIdentifier != nil else {
             showStartFailure("PacketTunnel extension missing or invalid.")
             completion(false)
@@ -664,6 +699,9 @@ final class CorePlugin: NSObject {
                 }
             }
         }
+        if status == .connected || status == .disconnected || status == .invalid {
+            releaseHeldCalls()
+        }
         if status == .connected, previous != .connected {
             resyncTunnel()
             startPolling()
@@ -756,11 +794,42 @@ final class CorePlugin: NSObject {
             sendToTunnel(tunnelCall, fallback: text, reply)
             return
         }
+        if Self.networkMethods.contains(method), tunnelComingUp {
+            holdCall { [weak self] in
+                guard let self else { return reply(nil) }
+                if self.tunnelSession == nil {
+                    CoreBridge.invoke(text) { reply($0) }
+                } else {
+                    self.sendToTunnel(text, fallback: text, reply)
+                }
+            }
+            return
+        }
         if tunnelSession == nil {
             CoreBridge.invoke(text) { reply($0) }
         } else {
             sendToTunnel(text, fallback: text, reply)
         }
+    }
+
+    /// Runs once the tunnel is up or down, 30 s at the latest.
+    private func holdCall(_ call: @escaping () -> Void) {
+        var done = false
+        let once = {
+            guard !done else { return }
+            done = true
+            call()
+        }
+        heldCalls.append(once)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: once)
+    }
+
+    private func releaseHeldCalls() {
+        guard !tunnelComingUp, !heldCalls.isEmpty else { return }
+        let calls = heldCalls
+        heldCalls = []
+        appDebug("released \(calls.count) network calls held while the tunnel came up")
+        calls.forEach { $0() }
     }
 
     private func recordInit(_ params: [String: Any]) {
@@ -1016,21 +1085,37 @@ final class CorePlugin: NSObject {
             }
             return
         }
+        // A call sent as the app goes to the background would freeze with it
+        // and answer only when the app comes back, hours later.
+        var task = UIBackgroundTaskIdentifier.invalid
+        task = UIApplication.shared.beginBackgroundTask(withName: "core call") {
+            UIApplication.shared.endBackgroundTask(task)
+            task = .invalid
+        }
+        let finish: (Data?) -> Void = { data in
+            reply(data)
+            DispatchQueue.main.async {
+                if task != .invalid {
+                    UIApplication.shared.endBackgroundTask(task)
+                    task = .invalid
+                }
+            }
+        }
         do {
             try session.sendProviderMessage(TunnelMessage.encode(.invoke, payload)) { response in
                 if let response {
-                    reply(response)
+                    finish(response)
                 } else if let fallback {
-                    CoreBridge.invoke(fallback) { reply($0) }
+                    CoreBridge.invoke(fallback) { finish($0) }
                 } else {
-                    reply(nil)
+                    finish(nil)
                 }
             }
         } catch {
             if let fallback {
-                CoreBridge.invoke(fallback) { reply($0) }
+                CoreBridge.invoke(fallback) { finish($0) }
             } else {
-                reply(nil)
+                finish(nil)
             }
         }
     }

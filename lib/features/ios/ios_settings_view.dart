@@ -39,6 +39,12 @@ class IosSettingsView extends ConsumerWidget {
             'Не работает: выключена «Проверка пинга»',
             'Off: "Ping check" is off',
           );
+    final noLiveActivities = ref.watch(iosLiveActivitiesProvider).value == false
+        ? t(
+            'Недоступно в этой сборке: нужен профиль для виджетов',
+            'Not in this build: the widgets need their own profile',
+          )
+        : null;
     final noLogs = features.noLogs
         ? t(
             'Не сохраняется: включён режим «Без логов»',
@@ -214,7 +220,7 @@ class IosSettingsView extends ConsumerWidget {
                     'Обновляется, пока приложение открыто.',
                     'Updates while the app is open.',
                   ),
-                  blockedBy: noPing,
+                  blockedBy: noLiveActivities ?? noPing,
                 ),
               ],
             ),
@@ -236,6 +242,7 @@ class IosSettingsView extends ConsumerWidget {
                     'Страна, время подключения, нода и пинг.',
                     'Country, time connected, node and ping.',
                   ),
+                  blockedBy: noLiveActivities,
                 ),
               ],
             ),

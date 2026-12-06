@@ -35,6 +35,7 @@ extension DashboardWidgetWide on DashboardWidget {
     DashboardWidget.vpnButton ||
     DashboardWidget.networkTakeover => WideRowKind.control,
     DashboardWidget.intranetIp ||
+    DashboardWidget.quickNodes ||
     DashboardWidget.profiles ||
     DashboardWidget.serviceStatus ||
     DashboardWidget.memoryInfo => WideRowKind.middle,

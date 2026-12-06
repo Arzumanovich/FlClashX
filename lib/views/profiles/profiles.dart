@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
@@ -15,6 +16,7 @@ import 'package:fl_clash/widgets/widgets.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' show join;
 
 import 'add.dart';
 import 'edit.dart';
@@ -378,6 +380,16 @@ class ProfileItem extends ConsumerWidget {
     final appLocalizations = context.appLocalizations;
     final res = await globalState.safeRun<bool>(() async {
       final mFile = await profile.file;
+      // The file picker's save on iOS wrote into the App Group's root and
+      // never reached Files: the share sheet carries "Save to Files".
+      if (system.isIOS) {
+        final dir = Directory(join(await appPath.tempPath, 'export'));
+        await dir.create(recursive: true);
+        final copy = File(join(dir.path, profile.exportFileName));
+        await copy.writeAsBytes(await mFile.readAsBytes(), flush: true);
+        await IosNative.shareFile(copy.path);
+        return false;
+      }
       final value = await picker.saveFile(
         profile.exportFileName,
         mFile.readAsBytesSync(),

@@ -508,11 +508,21 @@ class ProxiesAction extends _$ProxiesAction {
     // twenty at once was the peak that killed it, so they go one by one.
     if (system.isIOS) {
       for (final provider in stale) {
+        // A call sent as the app goes to the background freezes with it and
+        // comes back hours later as "no answer": the queue waits instead.
+        await _untilForeground();
         await _refreshRuleProvider(provider);
       }
       return;
     }
     await Future.wait(stale.map(_refreshRuleProvider));
+  }
+
+  static Future<void> _untilForeground() async {
+    while (WidgetsBinding.instance.lifecycleState != null &&
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      await Future<void>.delayed(const Duration(seconds: 2));
+    }
   }
 
   Future<void> _refreshRuleProvider(ExternalProvider provider) async {
@@ -525,9 +535,14 @@ class ProxiesAction extends _$ProxiesAction {
         );
       }
     } catch (error) {
+      // A set the running core does not hold (folded into a compact set on
+      // iOS) and an answer lost to the background are not failures.
+      final quiet =
+          error is CoreMethodException &&
+          const {'provider_not_found', 'no_response'}.contains(error.code);
       commonPrint.log(
         'rule provider ${provider.name}: ${compactError(error)}',
-        logLevel: coreFailureLogLevel(error),
+        logLevel: quiet ? LogLevel.debug : coreFailureLogLevel(error),
       );
     }
   }
