@@ -89,6 +89,9 @@ const maxDownloadBytes = 64 << 20;
 /// A healthy source answers within a second; past this the outbound is down.
 const outboundIpTimeoutDuration = Duration(seconds: 6);
 
+/// iOS retries a failed lookup once, with room for a node waking up.
+const outboundIpRetryTimeoutDuration = Duration(seconds: 12);
+
 /// The Core may spend a method's own timeout twice, once queueing for a probe
 /// slot and once on the request, before the transport is considered
 /// unresponsive. [budgetFactor] covers methods that spend it more than once.

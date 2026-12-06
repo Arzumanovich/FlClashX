@@ -1,6 +1,9 @@
 import 'dart:async';
 
+import 'package:fl_clash/common/common.dart';
+import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/features/ios/ios_features.dart';
+import 'package:fl_clash/providers/action.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
 import 'package:fl_clash/ui/ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -330,11 +333,49 @@ class IosSettingsView extends ConsumerWidget {
                   ),
                   onTap: () => unawaited(IosNative.shareLogs()),
                 ),
+                ListItem(
+                  leading: const GlyphIcon(AppGlyphs.reset),
+                  title: Text(t('Сбросить кэш ядра', 'Reset core cache')),
+                  subtitle: Text(
+                    t(
+                      'Кэш, конфиг и наборы правил туннеля скачаются заново. '
+                          'Подписки, ноды и настройки остаются. VPN должен '
+                          'быть выключен.',
+                      'The tunnel\'s cache, config and rule sets are rebuilt. '
+                          'Subscriptions, nodes and settings stay. The VPN '
+                          'must be off.',
+                    ),
+                  ),
+                  onTap: () => unawaited(_resetCoreCache(context, ref)),
+                ),
               ],
             ),
           ],
         ),
       ),
+    );
+  }
+}
+
+Future<void> _resetCoreCache(BuildContext context, WidgetRef ref) async {
+  String t(String ru, String en) => iosText(context, ru, en);
+  final done = await IosNative.resetCoreCache();
+  if (!context.mounted) {
+    return;
+  }
+  if (!done) {
+    context.showNotifier(
+      t('Сначала выключите VPN', 'Turn the VPN off first'),
+      level: MessageLevel.warning,
+    );
+    return;
+  }
+  await preferences.saveAppliedConfigMd5(null);
+  await ref.read(setupActionProvider.notifier).applyProfile(force: true);
+  if (context.mounted) {
+    context.showNotifier(
+      t('Кэш ядра сброшен', 'Core cache reset'),
+      level: MessageLevel.success,
     );
   }
 }

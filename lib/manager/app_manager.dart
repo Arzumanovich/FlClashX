@@ -127,7 +127,12 @@ class AppEnvManager extends ConsumerWidget {
     if (!globalState.isPre) {
       return null;
     }
-    return kDebugMode ? 'DEBUG' : globalState.appEnv.toUpperCase();
+    if (kDebugMode) {
+      return 'DEBUG';
+    }
+    // The pre channel ships as FlClashX WMA.
+    final env = globalState.appEnv;
+    return env == 'pre' ? 'WMA' : env.toUpperCase();
   }
 
   @override

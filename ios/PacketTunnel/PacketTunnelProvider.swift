@@ -245,6 +245,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     override func wake() {
         debug("wake, \(FlLog.memory)")
         MobileResetNetwork()
+        monitor?.warmUp()
     }
 
     // MARK: Events

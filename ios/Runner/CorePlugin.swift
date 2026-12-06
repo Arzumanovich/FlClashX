@@ -20,6 +20,8 @@ final class CorePlugin: NSObject {
         else {
             return
         }
+        // Before the journal loads: a new build starts from its own setup.
+        StaleData.cleanIfNewBuild()
         instance = CorePlugin(messenger: registrar.messenger())
     }
 
@@ -175,6 +177,12 @@ final class CorePlugin: NSObject {
             // Live Activities need the widget extension, which only builds
             // with its own App ID and profile.
             result(Self.jsonText(["liveActivities": Self.supportsLiveActivities]))
+        case "takeFreshBuild":
+            // Once per new build: Flutter drops its applied md5 and runs a
+            // full setup instead of trusting the deleted files.
+            result(StaleData.takeFreshBuild())
+        case "resetCoreCache":
+            resetCoreCache { result($0) }
         case "getRunTime":
             if let date = manager?.connection.connectedDate, manager?.connection.status == .connected {
                 result(Int(date.timeIntervalSince1970 * 1000))
@@ -183,6 +191,22 @@ final class CorePlugin: NSObject {
             }
         default:
             result(FlutterMethodNotImplemented)
+        }
+    }
+
+    /// "Reset core cache" in Diagnostics: only with the tunnel down, its core
+    /// would keep the deleted files open.
+    private func resetCoreCache(_ completion: @escaping (Bool) -> Void) {
+        loadManager { [weak self] in
+            guard let self else { return completion(false) }
+            let status = self.manager?.connection.status ?? .invalid
+            guard status == .disconnected || status == .invalid else {
+                self.appLog("reset core cache: refused, tunnel status \(status.rawValue)")
+                return completion(false)
+            }
+            StaleData.clean(reason: "reset from Diagnostics")
+            self.journal = TunnelJournal()
+            completion(true)
         }
     }
 
@@ -1161,5 +1185,56 @@ final class CorePlugin: NSObject {
         var response: [String: Any] = ["result": result]
         response["id"] = id
         return try? JSONSerialization.data(withJSONObject: response)
+    }
+}
+
+/// Files a previous build left that the new one must not trust: the tunnel's
+/// journal and setup digest, the extension core's config, cache and the rule
+/// sets it downloaded or compacted. Subscriptions, profiles, node picks and
+/// settings live in Flutter's database and stay; so do the GEO databases and
+/// the profile copies in the core home.
+enum StaleData {
+    private static let buildKey = "flclashx.lastBuild"
+    private static var freshBuild = false
+
+    static var currentBuild: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+    }
+
+    static func cleanIfNewBuild() {
+        guard let defaults = UserDefaults(suiteName: FlClashShared.appGroup) else { return }
+        let build = currentBuild
+        let previous = defaults.string(forKey: buildKey)
+        guard previous != build else { return }
+        clean(reason: "build \(previous ?? "none") -> \(build)")
+        defaults.set(build, forKey: buildKey)
+        freshBuild = true
+    }
+
+    /// True once after a new build's first launch.
+    static func takeFreshBuild() -> Bool {
+        defer { freshBuild = false }
+        return freshBuild
+    }
+
+    static func clean(reason: String) {
+        let fileManager = FileManager.default
+        var targets: [URL?] = [FlClashShared.journalURL, FlClashShared.tunnelSetupDigestURL]
+        if let home = FlClashShared.coreHomeURL {
+            targets += [
+                home.appendingPathComponent("config.yaml"),
+                home.appendingPathComponent("cache.db"),
+                home.appendingPathComponent("providers", isDirectory: true),
+                home.appendingPathComponent("profiles", isDirectory: true)
+                    .appendingPathComponent("providers", isDirectory: true),
+            ]
+        }
+        var removed: [String] = []
+        for case let url? in targets where fileManager.fileExists(atPath: url.path) {
+            if (try? fileManager.removeItem(at: url)) != nil {
+                removed.append(url.lastPathComponent)
+            }
+        }
+        FlLog.info("app", "stale data (\(reason)): removed \(removed.isEmpty ? "nothing" : removed.joined(separator: ", "))")
     }
 }

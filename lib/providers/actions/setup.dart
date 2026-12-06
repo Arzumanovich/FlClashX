@@ -181,6 +181,9 @@ class SetupAction extends _$SetupAction {
       return;
     }
     final intent = _latestRunRequest;
+    if (system.isIOS && await IosNative.takeFreshBuild()) {
+      await preferences.saveAppliedConfigMd5(null);
+    }
     final startTime = await serviceStartTime();
     final appliedMd5 = startTime != null && startTime.isBeforeNow
         ? await preferences.getAppliedConfigMd5()
@@ -1007,6 +1010,12 @@ class SetupAction extends _$SetupAction {
       _appliedInputs = inputs;
       globalState.lastConfigCounts = realProfile.counts;
       await preloadInvoke?.call();
+      // A launch that finds the VPN running skips the push, and with it the
+      // read of the groups: without them the Proxies tab and the group
+      // cards stay empty.
+      if (preloadInvoke != null && ref.read(groupsProvider).isEmpty) {
+        await globalState.safeRun(() async => onUpdated?.call());
+      }
       return _SetupTaskResult.completed;
     }
     // Go answers a config it rejects by running its built-in default, which

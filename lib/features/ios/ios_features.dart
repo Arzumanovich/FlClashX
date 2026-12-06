@@ -197,6 +197,21 @@ abstract final class IosNative {
   static Future<bool> shareFile(String path) async =>
       await _channel.invokeMethod<bool>('shareFile', path) ?? false;
 
+  /// True once on a new build's first launch: the native side deleted the
+  /// previous build's core files, so the next setup must be a full one.
+  static Future<bool> takeFreshBuild() async {
+    try {
+      return await _channel.invokeMethod<bool>('takeFreshBuild') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Deletes the tunnel core's cache, config and rule sets. False while the
+  /// VPN is on.
+  static Future<bool> resetCoreCache() async =>
+      await _channel.invokeMethod<bool>('resetCoreCache') ?? false;
+
   /// Live Activities need the widget extension in the build.
   static Future<bool> supportsLiveActivities() async {
     try {

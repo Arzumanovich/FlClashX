@@ -199,6 +199,19 @@ final class TunnelMonitor {
         }
     }
 
+    /// After sleep the node's connection is stale (a QUIC session for
+    /// Hysteria²) and the first DNS over it stalls for seconds; one delay test
+    /// reopens it before DNS and apps need it.
+    func warmUp() {
+        queue.async { [weak self] in
+            guard let self, let group = self.primaryGroup() else { return }
+            let started = Date()
+            let value = self.delay(group.now, timeout: 8000)
+            let took = Int(Date().timeIntervalSince(started) * 1000)
+            self.log("wake warm-up \(group.now): \(value.map { "\($0) ms" } ?? "no answer") in \(took) ms")
+        }
+    }
+
     /// Milliseconds, or nil when the node did not answer.
     private func delay(_ node: String, timeout: Int = 5000) -> Int? {
         let result = call("asyncTestDelay", ["proxy-name": node, "test-url": "", "timeout": timeout])

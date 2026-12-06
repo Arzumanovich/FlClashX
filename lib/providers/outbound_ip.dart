@@ -1,4 +1,6 @@
+import 'package:fl_clash/common/constant.dart';
 import 'package:fl_clash/common/service_probe.dart';
+import 'package:fl_clash/common/system.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
@@ -24,11 +26,20 @@ class OutboundIpProbe extends _$OutboundIpProbe
     final proxyName = target == routedOutbound && !route.proxied
         ? directOutbound
         : target;
-    final result = await lookupOutboundIp(
-      ref.read(coreHandlerProvider),
-      proxyName,
-    );
-    final value = parseOutboundIp(result);
+    final core = ref.read(coreHandlerProvider);
+    var result = await lookupOutboundIp(core, proxyName);
+    var value = parseOutboundIp(result);
+    if (value == null && system.isIOS) {
+      // After sleep the node's first DNS can stall past the timeout while
+      // its connection reopens; one longer try answers instead of an error.
+      await Future<void>.delayed(const Duration(seconds: 1));
+      result = await lookupOutboundIp(
+        core,
+        proxyName,
+        timeout: outboundIpRetryTimeoutDuration,
+      );
+      value = parseOutboundIp(result);
+    }
     final hits = result?.hits ?? const <RouteHit>[];
     final exit = result?.chains.firstOrNull;
     return {
