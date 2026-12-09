@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/metacubex/mihomo/common/orderedmap"
 	"github.com/metacubex/mihomo/component/geodata/router"
@@ -184,5 +185,22 @@ func TestTunnelResolverPinsDropSystemAndPinTheServer(t *testing.T) {
 	}
 	if got := own.DNS.ProxyServerNameserver; len(got) != 1 || got[0] != "system" {
 		t.Fatalf("a lone system was dropped: %v", got)
+	}
+}
+
+func TestRuleSetIntervalsAreRecorded(t *testing.T) {
+	recordRuleSetIntervals(map[string]map[string]any{
+		"a": {"interval": 86400},
+		"b": {"interval": "3600"},
+		"c": {},
+	})
+	if got := ruleSetInterval("a"); got != 24*time.Hour {
+		t.Fatalf("a = %v", got)
+	}
+	if got := ruleSetInterval("b"); got != time.Hour {
+		t.Fatalf("b = %v", got)
+	}
+	if got := ruleSetInterval("c"); got != 0 {
+		t.Fatalf("c = %v", got)
 	}
 }

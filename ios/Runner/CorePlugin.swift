@@ -46,6 +46,7 @@ final class CorePlugin: NSObject {
     /// the connection (REALITY authentication failed, EOF on rule sets).
     private static let networkMethods: Set<String> = [
         "asyncTestDelay", "outboundIp", "serviceCheck", "updateGeoData", "updateExternalProvider",
+        "watchRoute",
     ]
 
     private let serviceChannel: FlutterMethodChannel
@@ -72,11 +73,15 @@ final class CorePlugin: NSObject {
     /// Network calls held while the tunnel comes up.
     private var heldCalls: [() -> Void] = []
 
+    /// Coming up or going down: either way, which core will answer is not
+    /// settled yet, and a call sent now fails within milliseconds.
     private var tunnelComingUp: Bool {
         if tunnelStarting { return true }
         let status = manager?.connection.status ?? .invalid
-        return status == .connecting || status == .reasserting
+        return status == .connecting || status == .reasserting || status == .disconnecting
     }
+    /// Whether the tunnel's core answered runtime calls at the last status.
+    private var tunnelAnswering = false
 
     private var tunnelSession: NETunnelProviderSession? {
         guard let session = manager?.connection as? NETunnelProviderSession,
@@ -205,7 +210,23 @@ final class CorePlugin: NSObject {
                 return completion(false)
             }
             StaleData.clean(reason: "reset from Diagnostics")
-            self.journal = TunnelJournal()
+            // Only the core's files go: the launch params stay, or the next
+            // start has no profile to bring up until the app restarts. The
+            // files the setup reads are copied into the group again.
+            var kept = self.journal
+            if let appSetup = kept.appSetupParams {
+                let tunnelParams = self.groupSetupParams(appSetup)
+                kept.setupParams = tunnelParams
+                kept.setupDigest = TunnelJournal.setupDigest(
+                    tunnelParams, configFile: Self.configFile(of: tunnelParams)
+                )
+            } else {
+                kept.setupDigest = nil
+            }
+            self.journal = kept
+            self.saveJournal()
+            self.appLog("reset core cache: launch params kept (init \(kept.initParams != nil), "
+                + "setup \(kept.setupParams != nil), picks \(kept.picks.count))")
             completion(true)
         }
     }
@@ -736,6 +757,16 @@ final class CorePlugin: NSObject {
         if status != previous, status == .connected || status == .disconnected || status == .invalid {
             syncLiveActivity()
         }
+        // The core that answers changed: Flutter reads the route again from
+        // it before it judges any answer (another core, other counters).
+        if status == .connected || status == .disconnected || status == .invalid {
+            let answering = status == .connected
+            if answering != tunnelAnswering {
+                tunnelAnswering = answering
+                appLog("core switched to the \(answering ? "tunnel's" : "app's")")
+                serviceChannel.invokeMethod("coreSwitched", arguments: answering)
+            }
+        }
         let wasRunning = previous == .connected || previous == .connecting || previous == .reasserting
         if wasRunning, status == .disconnected || status == .invalid {
             serviceChannel.invokeMethod("stopped", arguments: commandRevision)
@@ -852,7 +883,7 @@ final class CorePlugin: NSObject {
         guard !tunnelComingUp, !heldCalls.isEmpty else { return }
         let calls = heldCalls
         heldCalls = []
-        appDebug("released \(calls.count) network calls held while the tunnel came up")
+        appDebug("released \(calls.count) network calls held while the tunnel came up or went down")
         calls.forEach { $0() }
     }
 

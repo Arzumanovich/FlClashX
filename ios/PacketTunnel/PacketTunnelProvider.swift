@@ -239,6 +239,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     override func sleep(completionHandler: @escaping () -> Void) {
         debug("sleep, \(FlLog.memory)")
+        // The phone sleeps hundreds of times a day: a free moment to hand
+        // the heap's spare pages back.
+        MobileFreeMemory()
         completionHandler()
     }
 

@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -68,6 +69,7 @@ func applyCompactRules(raw *config.RawConfig) {
 			raw.RuleProvider[name] = mapping
 		}
 	}
+	recordRuleSetIntervals(raw.RuleProvider)
 	if converted > 0 || len(geo) > 0 {
 		log.Infoln("[COMPACT] %d rule sets read as mrs, %d geo categories as mrs sets", converted, len(geo))
 	}
@@ -449,4 +451,101 @@ func applyTunnelResolverPins(raw *config.RawConfig) {
 func isSystemNameserver(server string) bool {
 	server = strings.TrimSpace(strings.ToLower(server))
 	return server == "system" || strings.HasPrefix(server, "system://") || strings.HasPrefix(server, "system#")
+}
+
+// The update interval each rule set declares, as the tunnel's config has it:
+// an update the app asks for sooner is skipped, since mihomo refreshes each
+// set on its own interval and every load is a memory peak in the extension.
+var ruleSetIntervals struct {
+	sync.Mutex
+	byName map[string]time.Duration
+}
+
+func recordRuleSetIntervals(providers map[string]map[string]any) {
+	intervals := make(map[string]time.Duration, len(providers))
+	for name, mapping := range providers {
+		if seconds := intervalSeconds(mapping["interval"]); seconds > 0 {
+			intervals[name] = time.Duration(seconds) * time.Second
+		}
+	}
+	ruleSetIntervals.Lock()
+	ruleSetIntervals.byName = intervals
+	ruleSetIntervals.Unlock()
+}
+
+func ruleSetInterval(name string) time.Duration {
+	ruleSetIntervals.Lock()
+	defer ruleSetIntervals.Unlock()
+	return ruleSetIntervals.byName[name]
+}
+
+func intervalSeconds(value any) int64 {
+	switch typed := value.(type) {
+	case int:
+		return int64(typed)
+	case int64:
+		return typed
+	case uint64:
+		return int64(typed)
+	case float64:
+		return int64(typed)
+	case string:
+		seconds, _ := strconv.ParseInt(strings.TrimSpace(typed), 10, 64)
+		return seconds
+	}
+	return 0
+}
+
+// Above the tunnel's memory watermark rule set updates wait for it to drop.
+var ruleUpdatesPaused atomic.Bool
+
+// SetRuleUpdatesPaused is the iOS tunnel's memory guard.
+func SetRuleUpdatesPaused(paused bool) {
+	if ruleUpdatesPaused.Swap(paused) != paused {
+		log.Infoln("[COMPACT] rule set updates %s", map[bool]string{true: "paused", false: "resumed"}[paused])
+	}
+}
+
+// skipRuleSetUpdate says why the tunnel leaves an update to a rule set out,
+// or "" when it runs.
+func skipRuleSetUpdate(p cp.Provider) string {
+	if !compactRules.Load() {
+		return ""
+	}
+	ruleSet, isRuleSet := p.(*rp.RuleSetProvider)
+	if !isRuleSet {
+		return ""
+	}
+	if ruleUpdatesPaused.Load() {
+		return "memory high"
+	}
+	interval := ruleSetInterval(ruleSet.Name())
+	if interval <= 0 {
+		// A set with no interval of its own (a file the app keeps fresh,
+		// a converted mrs) is read again only when it changed.
+		if ruleSet.VehicleType() == cp.File && !ruleSet.UpdatedAt().IsZero() {
+			if info, err := os.Stat(ruleSet.Vehicle().Path()); err == nil && !info.ModTime().After(ruleSet.UpdatedAt()) {
+				return "file unchanged"
+			}
+		}
+		return ""
+	}
+	if age := time.Since(ruleSet.UpdatedAt()); age < interval {
+		return "updated " + age.Round(time.Second).String() + " ago, interval " + interval.String()
+	}
+	return ""
+}
+
+// FreeMemory hands the heap's free pages back to the system: after a rule
+// set update, on sleep and from the tunnel's memory guard.
+var freeMemoryPending atomic.Bool
+
+func FreeMemory() {
+	if !freeMemoryPending.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer freeMemoryPending.Store(false)
+		debug.FreeOSMemory()
+	}()
 }

@@ -22,6 +22,7 @@ import (
 	"github.com/metacubex/mihomo/component/resolver"
 	"github.com/metacubex/mihomo/constant"
 	cp "github.com/metacubex/mihomo/constant/provider"
+	"github.com/metacubex/mihomo/log"
 	rp "github.com/metacubex/mihomo/rules/provider"
 )
 
@@ -285,7 +286,16 @@ func updateExternalProvider(name string, update func(cp.Provider) *MethodError) 
 
 func handleUpdateExternalProvider(name string) error {
 	return updateExternalProvider(name, func(p cp.Provider) *MethodError {
-		if err := p.Update(); err != nil {
+		if reason := skipRuleSetUpdate(p); reason != "" {
+			log.Debugln("[COMPACT] update of %s skipped: %s", name, reason)
+			return nil
+		}
+		err := p.Update()
+		if compactRules.Load() {
+			// The decode buffers of the set just read are garbage now.
+			FreeMemory()
+		}
+		if err != nil {
 			return providerUpdateError(name, err)
 		}
 		return nil

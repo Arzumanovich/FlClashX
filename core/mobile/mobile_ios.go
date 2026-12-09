@@ -80,3 +80,13 @@ func StopFileLog() {
 func SetCompactRules(on bool) {
 	core.SetCompactRules(on)
 }
+
+// FreeMemory returns the Go heap's free pages to the system.
+func FreeMemory() {
+	core.FreeMemory()
+}
+
+// SetRuleUpdatesPaused holds rule set updates while the tunnel's memory is high.
+func SetRuleUpdatesPaused(paused bool) {
+	core.SetRuleUpdatesPaused(paused)
+}

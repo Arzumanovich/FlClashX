@@ -539,7 +539,11 @@ class ProxiesAction extends _$ProxiesAction {
       // iOS) and an answer lost to the background are not failures.
       final quiet =
           error is CoreMethodException &&
-          const {'provider_not_found', 'no_response'}.contains(error.code);
+          const {
+            'provider_not_found',
+            'no_response',
+            'provider_updating',
+          }.contains(error.code);
       commonPrint.log(
         'rule provider ${provider.name}: ${compactError(error)}',
         logLevel: quiet ? LogLevel.debug : coreFailureLogLevel(error),

@@ -47,6 +47,11 @@ class Service {
   final ObserverList<ServiceListener> _listeners =
       ObserverList<ServiceListener>();
 
+  final _coreSwitches = StreamController<void>.broadcast();
+
+  /// Fires when the core that answers runtime calls changes (iOS).
+  Stream<void> get coreSwitches => _coreSwitches.stream;
+
   int _commandRevision = 0;
   bool _startRequested = false;
   bool _vpnDemandedBySystem = false;
@@ -92,6 +97,11 @@ class Service {
             'stop request',
             (listener) => listener.onServiceStopRequested(),
           );
+          break;
+        case 'coreSwitched':
+          // iOS: the tunnel came up or went down, so another core answers
+          // now; what was read from the previous one no longer holds.
+          _coreSwitches.add(null);
           break;
         case 'vpnDemanded':
           _vpnDemandedBySystem = call.arguments == true;

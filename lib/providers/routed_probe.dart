@@ -340,7 +340,11 @@ mixin RoutedProbe<K, V>
       );
     }
     state = RoutedProbeState(entries);
-    if (current.isBehind(stamp)) {
+    // An answer from another core (iOS: app core and tunnel core) carries
+    // counters of its own; read the route again rather than fail on it.
+    if (current.isBehind(stamp) ||
+        (system.isIOS && answer.coreEpoch != null &&
+            answer.coreEpoch != current.coreEpoch)) {
       ref.read(routeTrackerProvider.notifier).resync();
     }
     if (_due.isNotEmpty) {

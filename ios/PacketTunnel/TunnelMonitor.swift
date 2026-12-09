@@ -30,6 +30,14 @@ final class TunnelMonitor {
     private static let autoSelectEvery = 20 // 10 min
     private static let exitEvery = 60 // 30 min
     private static let summaryEvery = 2 // 1 min
+    private static let memoryLogEvery = 120 // 1 h
+    /// The memory guard's marks, in MB of the extension's ~50 MB: above the
+    /// first the heap is handed back, above the second rule set updates wait
+    /// until it is under the first again.
+    private static let memoryCollectMB = 34.0
+    private static let memoryPauseMB = 38.0
+    private var updatesPaused = false
+    private var aboveCollectMark = false
     /// Failed pings in a row before the node is given up.
     private static let failoverAfter = 2
     /// An auto-select switch needs a node this much faster, and by this much.
@@ -130,6 +138,11 @@ final class TunnelMonitor {
     private func onTick() {
         tick += 1
         FlLog.debug("tunnel", "monitor tick \(tick), \(FlLog.memory)")
+        guardMemory()
+        if tick % Self.memoryLogEvery == 0 {
+            log("memory hourly: \(FlLog.memory), up \(Int(Date().timeIntervalSince(status.connectedSince ?? Date()) / 60)) min"
+                + (updatesPaused ? ", rule updates paused" : ""))
+        }
         refreshNode()
         if features.needsPing {
             if tick % Self.pingEvery == 0 {
@@ -144,6 +157,29 @@ final class TunnelMonitor {
         }
         if features.keepsSummary, tick % Self.summaryEvery == 0 {
             collectSummary()
+        }
+    }
+
+    // MARK: Memory
+
+    private func guardMemory() {
+        guard let used = FlLog.memoryMB else { return }
+        if used > Self.memoryCollectMB {
+            MobileFreeMemory()
+            // Every tick while it stays high, logged once per climb.
+            if !aboveCollectMark {
+                log(String(format: "memory guard: %.1f MB, heap handed back", used))
+            }
+        }
+        aboveCollectMark = used > Self.memoryCollectMB
+        if used > Self.memoryPauseMB, !updatesPaused {
+            updatesPaused = true
+            MobileSetRuleUpdatesPaused(true)
+            log(String(format: "memory guard: %.1f MB, rule set updates paused", used))
+        } else if used < Self.memoryCollectMB, updatesPaused {
+            updatesPaused = false
+            MobileSetRuleUpdatesPaused(false)
+            log(String(format: "memory guard: %.1f MB, rule set updates resumed", used))
         }
     }
 
@@ -182,10 +218,36 @@ final class TunnelMonitor {
             }
             return Group(name: name, now: now, candidates: candidates)
         }
-        if !features.primaryGroup.isEmpty, let picked = group(features.primaryGroup) {
+        func isGroup(_ name: String) -> Bool {
+            (views[name] as? [String: Any])?["all"] != nil
+        }
+        // A group of groups (Зарубежные сайты: DIRECT + PROXY) has no nodes of
+        // its own: follow its pick, or its first group, down to the group
+        // whose members are nodes, as the quick nodes card does.
+        func descend(_ start: String) -> Group? {
+            var name = start
+            var seen: Set<String> = []
+            while seen.insert(name).inserted {
+                guard let view = views[name] as? [String: Any] else { return nil }
+                if let found = group(name), !found.candidates.isEmpty {
+                    return found
+                }
+                let now = view["now"] as? String ?? ""
+                let members = view["all"] as? [String] ?? []
+                if isGroup(now) {
+                    name = now
+                } else if let first = members.first(where: isGroup) {
+                    name = first
+                } else {
+                    return nil
+                }
+            }
+            return nil
+        }
+        if !features.primaryGroup.isEmpty, let picked = descend(features.primaryGroup) {
             return picked
         }
-        return order.lazy.filter { $0 != "GLOBAL" }.compactMap(group).first { !$0.candidates.isEmpty }
+        return order.lazy.filter { $0 != "GLOBAL" }.compactMap(descend).first
     }
 
     private func refreshNode() {
